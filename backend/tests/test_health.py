@@ -1,9 +1,7 @@
 from fastapi.testclient import TestClient
 
 
-def test_health(client: TestClient) -> None:
-    r = client.get("/health")
+def test_health_is_public_and_reveals_nothing(anon_client: TestClient) -> None:
+    r = anon_client.get("/health")
     assert r.status_code == 200
-    body = r.json()
-    assert body["status"] == "ok"
-    assert body["version"]
+    assert r.json() == {"status": "ok"}

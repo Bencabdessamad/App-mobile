@@ -47,7 +47,10 @@ Environment variables (or `.env`, which is git-ignored — never commit it):
 |---|---|---|
 | `APP_NAME` | `App-mobile API` | API title |
 | `APP_VERSION` | `0.1.0` | API version |
-| `DEBUG` | `false` | Debug mode / SQL echo |
+| `DEBUG` | `false` | Debug mode / SQL echo. **Also the only mode that serves `/docs`, `/redoc` and `/openapi.json`** |
+| `API_ACCESS_TOKEN` | *(empty)* | **Secret.** The single personal API token (min. 32 characters). Without it every private route answers 503 (fail closed). See [Security](#security) |
+| `GMAIL_ENABLED` | `false` | Gmail integration (not implemented yet; requires the two secrets below when `true`) |
+| `GMAIL_TOKEN_ENCRYPTION_KEY` | *(empty)* | **Secret.** AES-256 key (base64 of 32 bytes) encrypting the Gmail refresh token at rest. Generate: `python -m app.gmail.crypto` |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | SQLAlchemy URL (relative to the working directory) |
 | `API_PREFIX` | `/api/v1` | Prefix of the REST routes |
 | `CORS_ORIGINS` | *(empty)* | Comma-separated list or JSON array of allowed origins |
@@ -76,12 +79,17 @@ Environment variables (or `.env`, which is git-ignored — never commit it):
 ## Run
 
 ```bash
-uvicorn app.main:app --reload
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Interactive docs: http://localhost:8000/docs
+Bind to `127.0.0.1` (never `0.0.0.0`) and expose the port to your phone only through Tailscale: see [Security](#security).
+Interactive docs (`/docs`, `/redoc`, `/openapi.json`) exist **only with `DEBUG=true`**; send the token with
+the "Authorize" button or `Authorization: Bearer <token>`.
 
 ## API
+
+Every `/api/v1/*` route requires `Authorization: Bearer <API_ACCESS_TOKEN>` (401 otherwise). `/health` is public and
+returns only `{"status": "ok"}`.
 
 | Method | Path | Description |
 |---|---|---|
@@ -333,6 +341,92 @@ over are reported as `deferred`.
 Deterministic skill detection relies on a built-in vocabulary (`app/matching/skills.py`); skills outside it are
 only found if the AI extracts them. Messages are generated in English. Language requirements (e.g. "fluent German")
 are not scored. Remotive postings are assumed remote. Eligibility reads the posting text with patterns (English/French): unusual wording can be missed, so `unknown` and `to_verify` are advisory, and a restriction detected in text is evidence to check, not legal advice.
+
+## Security
+
+JobHunter is a **strictly personal, single-user** application: one user, one Gmail account, one API token. There
+is no sign-up, no user table and no multi-tenancy, and none is planned.
+
+### API token
+
+- One personal token, in the backend's `API_ACCESS_TOKEN` environment variable (`.env`, git-ignored). Generate it
+  with `python -c "import secrets; print(secrets.token_urlsafe(32))"` (32 characters minimum are enforced).
+- Sent as `Authorization: Bearer <token>` **only** (never in the URL, which would reach the logs). The comparison
+  is constant-time. A missing, malformed or wrong token always gives the same 401.
+- **Fail closed:** with no token configured, private routes answer 503; the API never opens up by default.
+- **Every route registered on `api_router` is protected automatically** (`app/api/router.py`). The only public route
+  is `/health`. A test enumerates all routes and fails if one answers without the token, and another adds a
+  brand-new route to the router to prove it is protected by default. The OAuth callback of the Gmail step will be
+  the single exception (the browser coming back from Google cannot send the header); it is protected by a
+  single-use `state` and PKCE instead.
+- The token is never committed, logged or returned: a log filter redacts it (and every other configured secret),
+  and settings validation errors do not echo rejected values.
+
+### Network: Tailscale only
+
+Run the backend on `127.0.0.1` and publish it to your tailnet with `tailscale serve` (HTTPS with a real
+certificate; the exact command depends on your Tailscale version: see its documentation), restricted by an ACL to
+your phone and your computer. Do not bind `0.0.0.0` on a machine with other network interfaces. Android blocks
+cleartext HTTP in apps by default, which is one more reason to serve HTTPS.
+
+### Android client (later step)
+
+The token is typed once during the app's first-run configuration and kept in `expo-secure-store` (Android
+Keystore). It must **never** be written in the source, in `app.json`, or in an `EXPO_PUBLIC_*` variable: those are
+embedded in the app bundle and readable by anyone who opens it.
+
+### Logs
+
+`app/core/log_redaction.py` rewrites every log record before it is formatted: bearer tokens, `code`, `state`,
+`access_token`, `refresh_token`, `client_secret`, `code_verifier`..., the exact configured secrets, and **the whole
+query string of uvicorn access-log lines** (the Gmail OAuth callback URL contains `?code=...&state=...`). It is
+installed again when the application starts, because uvicorn configures its logging first. A test starts a real
+uvicorn server with its default logging, requests URLs carrying fake codes and tokens, and checks that none appears in
+its output; the same test fails when the filter is disabled. If you run uvicorn with a custom `--log-config`, or
+ever doubt the filter, add `--no-access-log`: nothing else in the application logs request URLs.
+
+### Encryption of the Gmail refresh token
+
+`app/gmail/crypto.py` implements AES-256-GCM: a random 96-bit nonce per encryption, a versioned envelope
+(`v1.<nonce>.<ciphertext>`), and associated data binding the value to its purpose. The 32-byte key lives only in
+`GMAIL_TOKEN_ENCRYPTION_KEY`, never in the database or the repository. Losing the key means reconnecting Gmail;
+changing it invalidates stored tokens. The SQLite file itself is **not** encrypted: protect it with file permissions
+and disk encryption.
+
+### Gmail scopes and consent (design decisions for the next steps)
+
+- Two separate consents. First only `gmail.readonly` (read). `gmail.compose` is requested later, only when you
+  enable draft creation.
+- `gmail.send` and `gmail.modify` are never requested.
+- **`gmail.compose` technically allows sending e-mail**, not only drafts: Google offers no draft-only scope.
+  JobHunter will contain no send feature and the Gmail client will expose no send endpoint, but a token holding
+  this scope could send mail if the code were changed or the token stolen. That is why this scope is requested
+  late, the refresh token is encrypted, and you review and send every draft yourself from Gmail.
+- E-mail content is not sent to any AI model without a separate, revocable consent.
+- Disconnecting will revoke the token at Google and delete all Gmail data stored locally.
+
+### Google OAuth publishing status (to verify in the Google Cloud console)
+
+This describes what Google documented when this was written; **I could not re-check it from the build
+environment, so confirm it in the console and in Google's current documentation** ("OAuth 2.0 for web server
+applications: refresh token expiration" and the "OAuth App Verification Help Center").
+
+- **Testing** (external user type): the refresh token is documented to **expire after 7 days** when the requested
+  scopes are Gmail scopes (only basic profile scopes are exempt). A personal `@gmail.com` account cannot use the
+  "Internal" user type, which is limited to a Google Workspace organization. In Testing you would have to reconnect
+  Gmail about once a week. The application will report an expired grant (`invalid_grant`) as "reconnect required".
+- **In production**, without verification: the 7-day expiry of the Testing status no longer applies, but Google shows
+  the "Google hasn't verified this app" warning and caps unverified apps (documented as 100 users), and the console
+  tells you whether verification is required for the scopes you added. `gmail.readonly` and `gmail.compose` are
+  **restricted** scopes: Google's verification, which for restricted scopes involves a security assessment, is
+  designed for apps distributed to other people. **Do not assume that publishing a personal app exempts it from
+  verification**: check the console's verification status and requirements before relying on it, and keep the
+  weekly-reconnect fallback in mind.
+- Google's Limited Use rules apply to Gmail data: it is used only for the features you see, and not transferred to
+  third parties (including AI providers) beyond what those features need and you consented to.
+- The first connection is made from the browser **on the machine hosting the backend**, with the redirect URI
+  `http://localhost:8000/api/v1/gmail/oauth/callback` (the form Google accepts for local use); a Tailscale address
+  such as `http://100.x.y.z` is not accepted as a redirect URI.
 
 ## Migrations
 

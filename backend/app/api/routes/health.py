@@ -1,11 +1,9 @@
 from fastapi import APIRouter
 
-from app.core.config import get_settings
-
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
 def health() -> dict[str, str]:
-    settings = get_settings()
-    return {"status": "ok", "app": settings.app_name, "version": settings.app_version}
+    """Public liveness probe. Deliberately reveals nothing (no name, version or configuration)."""
+    return {"status": "ok"}

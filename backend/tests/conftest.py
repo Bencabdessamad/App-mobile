@@ -13,13 +13,26 @@ from app.api.deps import get_ai_analyzer, get_connector_registry, get_session_fa
 from app.connectors import ConnectorRegistry
 from app.connectors.remotive import RemotiveConnector
 from app.connectors.unavailable import IndeedConnector, LinkedInConnector
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.database import create_db_engine, get_db
 from app.main import app
 from app.models import Base
 from app.profile import Profile, load_profile_file
 
 MASTER_CV = Path(__file__).resolve().parent.parent / "data" / "master_cv.json"
+TEST_API_TOKEN = "test-api-token-" + "a1b2c3d4" * 4  # fake, test-only
+AUTH_HEADERS = {"Authorization": f"Bearer {TEST_API_TOKEN}"}
+
+
+@pytest.fixture(autouse=True)
+def _api_token(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every test runs against an API protected by a (fake) token; the settings cache is rebuilt around it."""
+    monkeypatch.setenv("API_ACCESS_TOKEN", TEST_API_TOKEN)
+    for var in ("GMAIL_ENABLED", "GMAIL_TOKEN_ENCRYPTION_KEY", "DEBUG"):
+        monkeypatch.delenv(var, raising=False)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -132,9 +145,9 @@ def db(engine: Engine) -> Iterator[Session]:
 
 
 @pytest.fixture()
-def client(
+def _app_overrides(
     engine: Engine, registry: ConnectorRegistry, session_factory: Callable[[], Session]
-) -> Iterator[TestClient]:
+) -> Iterator[None]:
     factory = session_factory
 
     def override_get_db() -> Iterator[Session]:
@@ -148,9 +161,22 @@ def client(
     app.dependency_overrides[get_session_factory] = lambda: factory
     app.dependency_overrides[get_connector_registry] = lambda: registry
     app.dependency_overrides[get_ai_analyzer] = lambda: None  # deterministic mode unless a test opts in
+    yield
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def client(_app_overrides: None) -> Iterator[TestClient]:
+    """Authenticated client (sends the test API token)."""
+    with TestClient(app, headers=AUTH_HEADERS) as c:
+        yield c
+
+
+@pytest.fixture()
+def anon_client(_app_overrides: None) -> Iterator[TestClient]:
+    """Client that sends no credentials."""
     with TestClient(app) as c:
         yield c
-    app.dependency_overrides.clear()
 
 
 def job_payload(**overrides: object) -> dict[str, object]:

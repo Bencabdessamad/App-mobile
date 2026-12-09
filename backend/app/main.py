@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -10,16 +11,31 @@ from app.api.router import api_router
 from app.api.routes import health
 from app.core.config import get_settings
 from app.core.exceptions import ConflictError, InvalidRequestError, NotFoundError
+from app.core.log_redaction import install_log_redaction
 from app.profile import ProfileError, ProfileNotFoundError
 from app.scheduler import start_scheduler, stop_scheduler
 from app.services.discovery_service import DiscoveryService
 
 
+log = logging.getLogger(__name__)
+
+
+def _secret_values() -> list[str]:
+    """Every configured secret, so that none can ever be written to a log verbatim."""
+    s = get_settings()
+    return [v.get_secret_value() for v in (s.api_access_token, s.gmail_token_encryption_key, s.ai_api_key)
+            if v is not None]
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
+    install_log_redaction(_secret_values)
+    if settings.api_access_token is None:
+        log.warning("API_ACCESS_TOKEN is not set: every private route answers 503 until it is configured")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        install_log_redaction(_secret_values)  # again: uvicorn configures its logging before the app starts
         service = DiscoveryService(get_session_factory(), get_connector_registry(), settings)
         scheduler = start_scheduler(settings, service.run_scheduled)  # non-blocking
         app.state.scheduler = scheduler
@@ -31,6 +47,10 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name, version=settings.app_version, debug=settings.debug,
         lifespan=lifespan,
+        # The API description is itself sensitive: interactive docs only in debug mode.
+        docs_url="/docs" if settings.debug else None,
+        redoc_url="/redoc" if settings.debug else None,
+        openapi_url="/openapi.json" if settings.debug else None,
     )
 
     if settings.cors_origins:
