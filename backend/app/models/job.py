@@ -1,8 +1,7 @@
-import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, CheckConstraint, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, CheckConstraint, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, CreatedAtMixin, UUIDPrimaryKey, utcnow, values_in
@@ -39,6 +38,10 @@ class Job(UUIDPrimaryKey, CreatedAtMixin, Base):
     score: Mapped[int | None] = mapped_column(Integer, index=True)
     score_reason: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    # --- AI / deterministic scoring (see services/scoring_service.py) ---
+    scoring_details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    scoring_provider: Mapped[str | None] = mapped_column(String(50))  # None = never scored by the engine
+    scored_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), index=True)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=JobStatus.NEW.value, index=True
     )

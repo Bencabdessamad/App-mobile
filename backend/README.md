@@ -4,6 +4,7 @@ FastAPI + SQLAlchemy 2.x + SQLite + Alembic.
 
 - Step 1: foundation (jobs, applications, emails models; jobs/applications REST API).
 - Step 2: job discovery and collection engine (provider connectors, deduplication, collection history, scheduler).
+- Step 3: AI job matching and scoring engine (profile loader, hybrid deterministic + AI scoring, Anthropic / OpenAI / Groq).
 
 ## Structure
 
@@ -13,12 +14,15 @@ backend/
     core/          config (settings), database (engine/session), exceptions
     models/        SQLAlchemy models: Job, Email, Application, CollectionRun (+ enums)
     schemas/       Pydantic v2 create / update / read schemas
+    profile/       master_cv.json loader: validation, normalisation, caching
+    matching/      skill vocabulary, job-posting analysis, deterministic scoring engine, weights
+    ai/            AI provider interface (Anthropic, OpenAI, Groq), structured analysis + grounding
     connectors/    provider connectors: base contract, Remotive, LinkedIn/Indeed placeholders, registry
-    api/routes/    health, jobs, applications, discovery (sources + collection runs)
-    services/      business logic (no HTTP concerns), incl. discovery_service
+    api/routes/    health, jobs, applications, discovery (sources + collection runs), scoring, profile
+    services/      business logic (no HTTP concerns): discovery_service, scoring_service
     scheduler.py   optional in-process automatic collection (APScheduler)
     main.py        app factory
-  alembic/         migrations (0001 initial, 0002 nullable job source_url, 0003 collection runs + job provider identity)
+  alembic/         migrations (0001 initial, 0002 nullable job source_url, 0003 collection runs + job provider identity, 0004 job scoring metadata)
   tests/           pytest suite (isolated in-memory SQLite)
   data/            SQLite file location (git-ignored)
 ```
@@ -55,6 +59,17 @@ Environment variables (or `.env`, which is git-ignored — never commit it):
 | `REMOTIVE_MIN_REQUEST_INTERVAL_SECONDS` | `30` | Local safeguard: minimum gap between two Remotive requests |
 | `COLLECTION_MAX_JOBS_PER_RUN` | `500` | Cap on jobs fetched per provider per run |
 | `COLLECTION_STALE_AFTER_MINUTES` | `30` | A `pending`/`running` run older than this no longer blocks new runs (crash recovery) |
+| `MASTER_CV_PATH` | `data/master_cv.json` | Candidate profile file |
+| `AI_PROVIDER` | `none` | `none`, `anthropic`, `openai` or `groq` |
+| `AI_MODEL` | *(empty)* | Model identifier of the chosen provider (no default on purpose) |
+| `AI_API_KEY` | *(empty)* | Provider API key. **Secret**: only in your private `.env` |
+| `AI_TIMEOUT_SECONDS` | `30` | Timeout of each AI HTTP request |
+| `AI_BASE_URL` | *(empty)* | Optional full endpoint override (gateway/proxy); must be `https://` (or localhost) |
+| `AI_MAX_RETRIES` | `1` | Retries on timeout / network error / HTTP 429 / 5xx (not on 4xx) |
+| `SCORING_BATCH_MAX_JOBS` | `50` | Hard cap of jobs per batch call |
+| `SCORING_BATCH_TIME_BUDGET_SECONDS` | `90` | After this, remaining batch jobs are `deferred` |
+| `SCORING_AI_CONCURRENCY` | `3` | Parallel AI calls inside a batch |
+| `SCORING_AI_RETRY_MINUTES` | `60` | Wait before retrying a job whose last AI attempt failed |
 | `SCHEDULER_ENABLED` | `false` | Enable automatic collection |
 | `COLLECTION_INTERVAL_MINUTES` | `360` | Interval between automatic collections (minimum 60) |
 
@@ -84,6 +99,11 @@ Interactive docs: http://localhost:8000/docs
 | POST | `/api/v1/collection/runs` | Start a manual collection (**202**, returns the run with status `pending`). Body (all optional): `sources` (list), `query` (max 100 chars), `limit` (1-5000). 422 for unknown/unavailable sources, 409 if a run is already in progress |
 | GET | `/api/v1/collection/runs` | Collection history, newest first. Filters: `status`, `skip`, `limit` |
 | GET | `/api/v1/collection/runs/{run_id}` | Run details and statistics |
+| GET | `/api/v1/profile` | Normalised candidate profile (contact details are never returned) |
+| POST | `/api/v1/scoring/jobs/{job_id}` | Score one job (`?force=true` to recompute). Fresh scores are returned without recomputation |
+| POST | `/api/v1/scoring/batch` | Bounded batch. Body (optional): `job_ids` (max 100), `limit` (1-100, default 25), `force` |
+| GET | `/api/v1/scoring/jobs/{job_id}` | Stored scoring + `is_stale` / `stale_reasons` |
+| GET | `/api/v1/scoring/stats` | Counts, averages, distribution, providers, AI/profile status |
 
 Allowed values:
 - Job `status`: `new, reviewed, applied, interview, offer, rejected, archived`
@@ -170,6 +190,120 @@ its own scheduler (one collection per worker per interval; the database guard st
 Enable it in exactly one process, e.g. `SCHEDULER_ENABLED=true uvicorn app.main:app` with a single worker, and
 keep it disabled for the other workers. The overlap guard and background tasks are likewise per deployment:
 a run interrupted by a crash blocks new runs only until `COLLECTION_STALE_AFTER_MINUTES` has elapsed.
+
+## AI job matching and scoring
+
+### Profile (`data/master_cv.json`)
+
+The single source of truth about the candidate (also used later for CV generation). It was recovered from Git
+history (commit `74d7be5`) without rewriting anything. Structure (`app/profile/models.py` validates it; unknown
+keys are ignored):
+
+```jsonc
+{
+  "profile": { "full_name": "...", "title": "...", "location": "Rabat, Maroc",
+               "work_preferences": "free text, e.g. 'hybride Maroc ou full remote international'",
+               "email": "...", "phone": "...", "links": {},
+               "preferences": {            // OPTIONAL explicit preferences (never guessed when absent)
+                 "work_modes": ["remote", "hybrid", "onsite"], "remote_scope": "international",
+                 "employment_types": ["full_time"], "min_salary_usd_year": 60000 } },
+  "skills":      [ { "category": "...", "items": [ { "name": "Spring Boot 3.3", "tags": [] } ] } ],   // >= 1 category
+  "experiences": [ { "company": "...", "role": "...", "start_date": "YYYY-MM", "end_date": "YYYY-MM | null",
+                     "technologies": ["Java 21"], "achievements": [ { "text": "...", "tags": [] } ] } ],  // >= 1
+  "education":   [ { "institution": "...", "degree": "...", "start_date": "YYYY", "end_date": "YYYY" } ],
+  "languages":   [ { "name": "...", "level": "..." } ]
+}
+```
+
+The loader validates the structure (clear errors: file missing -> 404, invalid -> 503 on the API), normalises
+skills (`Spring Boot 3.3` -> `spring boot`, `Spring Data JPA/Hibernate` -> two skills, `Android (Java)` -> `android`
++ `java`, aliases such as `Azure AD` -> `microsoft entra id`), computes total experience (overlapping periods
+counted once; internships included), extracts education levels and work preferences, and caches the result
+(reloaded when the file changes). Only the explicit `technologies` of an experience count as evidence of skills:
+free-text achievements are *not* mined (they may describe systems that were migrated or coordinated, not skills
+practised).
+
+### Scoring methodology
+
+Score 0-100 = weighted average of six dimensions (weights are configurable in `app/matching/weights.py`):
+
+| Dimension | Points | How it is judged |
+|---|---|---|
+| Skills & technologies | 30 | Required skills (80 %) vs preferred skills (20 %). A required skill is *matched* only if the profile has it (or implies it, e.g. Spring Security -> Spring); a missing one covered by a same-family skill (e.g. SQL Server vs PostgreSQL) is *transferable* and earns 50 %. Each skill counts once: repeating a keyword gains nothing |
+| Experience | 20 | Years required by the posting (or implied by "senior"/"lead") vs *relevant* years (periods using the matched skills; total years when no skills are named) |
+| Role & responsibilities | 20 | Role families of the job (backend, mobile, integration, BPM, AI/ML, identity, DevOps...) vs families evidenced by the profile; a bare "engineer/developer" title is capped at 40 % |
+| Education | 10 | Required level (bachelor / master / doctorate...) vs highest completed level |
+| Location & remote | 10 | Geography of the offer vs the profile's home area and remote preference; a regional restriction excluding Morocco scores 10 % and blocks `strong_match` |
+| Employment preferences | 10 | Employment type / minimum salary vs *explicit* profile preferences |
+
+*Required vs preferred:* skills in the title or under "Requirements"-like headings are required; "nice to have",
+"preferred", "a plus", "bonus"... make them preferred; company boilerplate ("About us", "Benefits") is ignored.
+A dimension the data cannot support (e.g. no education requirement, or the profile states no employment
+preferences) is **not evaluated**: its weight is redistributed over the evaluated dimensions instead of being
+awarded or refused, and it lowers confidence.
+
+*Confidence* (0-1) = 65 % how informative the posting is (description length, number of recognised skills,
+title, location) + 35 % share of evaluable weight. If it is below 0.35, or under 40 points are evaluable, the
+posting is `insufficient_information` and **no score is stored** (`score = null`) rather than an invented one.
+
+### Score interpretation
+
+| Recommendation | Meaning |
+|---|---|
+| `strong_match` | score >= 75, confidence >= 0.5, >= 60 % of required skills covered, no geographic blocker |
+| `possible_match` | score 50-74 (or >= 75 but not meeting the conditions above) |
+| `weak_match` | score < 50 |
+| `insufficient_information` | not enough information; `score` is `null` |
+
+Each result carries `matching_skills`, `missing_skills`, `strengths`, `concerns`, `summary`, per-dimension
+`dimensions` (ratio, points, notes) and a `skills` breakdown (required / preferred / matching / missing /
+transferable).
+
+### AI providers and hybrid scoring
+
+Set `AI_PROVIDER` (`anthropic`, `openai` or `groq`), `AI_MODEL` and `AI_API_KEY` in your private `.env`.
+Providers are plain HTTPS clients (no SDK) behind one interface (`app/ai/base.py`); the model name is never
+hard-coded. The AI is asked for a strict JSON object, validated by Pydantic, and then **grounded**:
+
+- the AI never decides which skills the candidate has (matching is deterministic);
+- skills it extracts must literally appear in the posting, otherwise they are dropped;
+- strengths that cite a skill the profile lacks are dropped;
+- its role-fit judgement is blended 50/50 with the deterministic role score (it can nudge the score, never dominate it).
+
+### Fallback behaviour
+
+Without a configured provider (`AI_PROVIDER=none`, or model/key missing) the deterministic engine is used.
+If a provider call fails (timeout, HTTP error, invalid JSON, schema violation) the deterministic score is stored
+with `scoring_provider="deterministic"` and the failure is recorded (`scoring_details.meta.ai_error`: type only,
+no credentials or prompts). A failed AI attempt is retried only after `SCORING_AI_RETRY_MINUTES`.
+
+### Persistence and stale scores
+
+`jobs` stores `score`, `score_reason`, `scoring_details` (full explainable result + `meta`), `scoring_provider`
+and `scored_at`. A stored score is *stale* (see `GET /scoring/jobs/{id}`) when the job text changed
+(`job_changed`), the profile file changed (`profile_changed`), the engine version changed (`engine_updated`),
+AI became available after a deterministic score (`ai_now_available`) or a failed AI attempt is due for a retry
+(`ai_retry`). Fresh scores are never recomputed (no repeated AI calls) unless `force=true`. A score entered by
+hand (`PATCH /jobs/{id}` with `score`) is treated as **manual**: it is never overwritten unless `force=true`.
+Batches are bounded (`SCORING_BATCH_MAX_JOBS`), run with limited AI concurrency and a time budget; jobs left
+over are reported as `deferred`.
+
+### Security considerations
+
+- The API key is read from the environment into a `SecretStr`; it is never logged, returned by the API, stored
+  in the database or included in error messages. `.env` is git-ignored; commit only `.env.example`.
+- Job postings and the candidate's skills/roles/education/preferences are sent to the configured third-party
+  provider. Name, e-mail, phone and links are **not** sent. Do not enable a provider you do not trust with this data.
+- Posting text is untrusted: the prompt tells the model to ignore instructions inside it, and its output is
+  schema-validated and grounded, so an injected instruction cannot add skills, inflate matches or crash scoring.
+- `AI_BASE_URL` must be `https://` (or localhost) so the key is never sent in clear text.
+- The API has no authentication yet: do not expose it publicly.
+
+### Limitations
+
+Deterministic skill detection relies on a built-in vocabulary (`app/matching/skills.py`); skills outside it are
+only found if the AI extracts them. Messages are generated in English. Language requirements (e.g. "fluent German")
+are not scored. Remotive postings are assumed remote.
 
 ## Migrations
 

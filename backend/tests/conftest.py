@@ -1,4 +1,5 @@
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -8,7 +9,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.deps import get_connector_registry, get_session_factory
+from app.api.deps import get_ai_analyzer, get_connector_registry, get_session_factory
 from app.connectors import ConnectorRegistry
 from app.connectors.remotive import RemotiveConnector
 from app.connectors.unavailable import IndeedConnector, LinkedInConnector
@@ -16,6 +17,9 @@ from app.core.config import Settings
 from app.core.database import create_db_engine, get_db
 from app.main import app
 from app.models import Base
+from app.profile import Profile, load_profile_file
+
+MASTER_CV = Path(__file__).resolve().parent.parent / "data" / "master_cv.json"
 
 
 @pytest.fixture(autouse=True)
@@ -143,6 +147,7 @@ def client(
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_session_factory] = lambda: factory
     app.dependency_overrides[get_connector_registry] = lambda: registry
+    app.dependency_overrides[get_ai_analyzer] = lambda: None  # deterministic mode unless a test opts in
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
@@ -156,3 +161,9 @@ def job_payload(**overrides: object) -> dict[str, object]:
     }
     payload.update(overrides)
     return payload
+
+
+@pytest.fixture(scope="session")
+def profile() -> "Profile":
+    """The real, restored master CV (read-only)."""
+    return load_profile_file(MASTER_CV)

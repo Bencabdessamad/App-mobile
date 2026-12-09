@@ -77,6 +77,8 @@ class JobRead(BaseModel):
     score: int | None
     score_reason: str | None
     published_at: UTCDatetime | None
+    scoring_provider: str | None
+    scored_at: UTCDatetime | None
     status: JobStatus
     is_favorite: bool
     created_at: UTCDatetime

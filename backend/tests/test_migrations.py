@@ -101,3 +101,31 @@ def test_0003_adds_provider_identity_and_collection_runs(alembic_cfg: Config) ->
     assert con.execute("SELECT count(*) FROM jobs").fetchone()[0] == 4
     assert not {r[1] for r in con.execute("PRAGMA table_info(jobs)")} & {"external_id", "published_at"}
     con.close()
+
+
+def test_0004_adds_scoring_columns_and_keeps_existing_scores(alembic_cfg: Config) -> None:
+    command.upgrade(alembic_cfg, "0003")
+    db: Path = alembic_cfg.attributes["db_path"]
+    con = sqlite3.connect(db)
+    con.execute(
+        "INSERT INTO jobs (id, title, company, source, score, score_reason, status, is_favorite,"
+        " created_at, updated_at) VALUES ('a', 't', 'c', 'manual', 77, 'mine', 'applied', 1,"
+        " '2026-01-01 10:00:00.000000', '2026-01-01 10:00:00.000000')"
+    )
+    con.commit()
+    con.close()
+
+    command.upgrade(alembic_cfg, "head")
+    con = sqlite3.connect(db)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(jobs)")}
+    assert {"scoring_details", "scoring_provider", "scored_at"} <= cols
+    row = con.execute("SELECT score, score_reason, status, is_favorite, scored_at, scoring_provider"
+                      " FROM jobs WHERE id='a'").fetchone()
+    assert row == (77, "mine", "applied", 1, None, None)  # user data untouched; recognised as manual
+    con.close()
+
+    command.downgrade(alembic_cfg, "0003")
+    con = sqlite3.connect(db)
+    assert "scored_at" not in {r[1] for r in con.execute("PRAGMA table_info(jobs)")}
+    assert con.execute("SELECT score, is_favorite FROM jobs WHERE id='a'").fetchone() == (77, 1)
+    con.close()

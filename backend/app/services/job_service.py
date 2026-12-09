@@ -88,6 +88,12 @@ def update_job(db: Session, job_id: uuid.UUID, data: JobUpdate) -> Job:
             raise ConflictError("A job with this source_url already exists")
     for key, value in changes.items():
         setattr(job, key, value)
+    if "score" in changes:
+        # A hand-set score is the user's: detach it from the scoring engine's metadata so it is
+        # recognised as manual and never silently overwritten by automatic scoring.
+        job.scoring_details = None
+        job.scoring_provider = None
+        job.scored_at = None
     try:
         db.commit()
     except IntegrityError as exc:

@@ -1,8 +1,12 @@
 from functools import lru_cache
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+BASE_DIR = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
@@ -33,9 +37,42 @@ class Settings(BaseSettings):
     collection_max_jobs_per_run: int = Field(default=500, ge=1, le=5000)
     collection_stale_after_minutes: int = Field(default=30, ge=1)
 
+    # --- Profile ---
+    master_cv_path: Path = BASE_DIR / "data" / "master_cv.json"
+
+    # --- AI (optional: without it, deterministic scoring is used) ---
+    ai_provider: Literal["none", "anthropic", "openai", "groq"] = "none"
+    ai_model: str | None = None  # no default: models are chosen by the operator
+    ai_api_key: SecretStr | None = None  # never logged / returned by the API
+    ai_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    ai_base_url: str | None = None  # optional full endpoint override (proxy / gateway)
+    ai_max_retries: int = Field(default=1, ge=0, le=3)
+
+    # --- Scoring ---
+    scoring_batch_max_jobs: int = Field(default=50, ge=1, le=200)
+    scoring_batch_time_budget_seconds: float = Field(default=90.0, gt=0, le=900)
+    scoring_ai_concurrency: int = Field(default=3, ge=1, le=10)
+    scoring_ai_retry_minutes: int = Field(default=60, ge=1)  # wait before retrying after an AI failure
+
     # --- Scheduler (in-process; see README for multi-worker caveat) ---
     scheduler_enabled: bool = False
     collection_interval_minutes: int = Field(default=360, ge=60)  # 4 runs/day
+
+    @field_validator("ai_api_key", "ai_model", "ai_base_url", mode="before")
+    @classmethod
+    def _blank_is_none(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def ai_config_problem(self) -> str | None:
+        """Why AI is not usable (None if configured, or deliberately off)."""
+        if self.ai_provider == "none":
+            return "AI_PROVIDER is not set"
+        if not self.ai_model:
+            return "AI_MODEL is not set"
+        if self.ai_api_key is None:
+            return "AI_API_KEY is not set"
+        return None
 
     @field_validator("cors_origins", mode="before")
     @classmethod

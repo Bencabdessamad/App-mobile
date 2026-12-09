@@ -10,6 +10,7 @@ from app.api.router import api_router
 from app.api.routes import health
 from app.core.config import get_settings
 from app.core.exceptions import ConflictError, InvalidRequestError, NotFoundError
+from app.profile import ProfileError, ProfileNotFoundError
 from app.scheduler import start_scheduler, stop_scheduler
 from app.services.discovery_service import DiscoveryService
 
@@ -52,6 +53,11 @@ def create_app() -> FastAPI:
     @app.exception_handler(InvalidRequestError)
     async def _invalid_request(_: Request, exc: InvalidRequestError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(ProfileError)
+    async def _profile_error(_: Request, exc: ProfileError) -> JSONResponse:
+        status = 404 if isinstance(exc, ProfileNotFoundError) else 503
+        return JSONResponse(status_code=status, content={"detail": str(exc)})
 
     app.include_router(health.router)
     app.include_router(api_router, prefix=settings.api_prefix)
