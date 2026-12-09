@@ -428,6 +428,35 @@ applications: refresh token expiration" and the "OAuth App Verification Help Cen
   `http://localhost:8000/api/v1/gmail/oauth/callback` (the form Google accepts for local use); a Tailscale address
   such as `http://100.x.y.z` is not accepted as a redirect URI.
 
+### Gmail data model and deletion (J1)
+
+Tables: `gmail_accounts` (the single connection: UNIQUE `slot = 1`, AES-256-GCM encrypted refresh
+token, history cursor; no access token, no client secret, no user/account id), `emails`
+(extended; `gmail_message_id` is the UNIQUE upsert key), `gmail_sync_runs` (sync history) and
+`email_drafts` (reply drafts; there is **no "sent" status**, JobHunter never sends). No endpoint
+and no Google call exists yet: J1 is storage only.
+
+- **Disconnect** (`purge_gmail_data`, then `reclaim_space`): one transaction deletes drafts,
+  e-mails, sync runs and the account row. `jobs`, `applications` and `collection_runs` are never
+  touched. Drafts already created in your Gmail stay in Gmail: nothing is ever deleted there.
+- **Deleted in Gmail** (`tombstone_email`): personal content and derived data are wiped
+  (sender, subject, preview, recipients, classification, extracted fields, local drafts); only
+  the ids, `received_at`, `direction`, `status` and the application link remain. A database CHECK
+  refuses a half-wiped tombstone.
+- **Deleting an application or job** keeps its e-mails (`application_id` becomes NULL). The link
+  is effective only when `application_id IS NOT NULL`.
+- **Physical erasure limits (SQLite).** `reclaim_space` runs `VACUUM` outside any transaction
+  (SQLite refuses it inside one) after the purge has committed, and truncates the WAL when the
+  database uses `journal_mode=WAL`. Without it, deleted text stays in free pages (verified by a
+  test). Even with it, it cannot erase: filesystem snapshots, backups or copies of `app.db`,
+  freed rollback-journal blocks on the filesystem, SSD wear-levelling, swap. Keep `data/` on an
+  encrypted disk and exclude it from backups if that matters. `VACUUM` can fail if another
+  connection holds the database; the purge is then still committed and the report says so.
+- **Migration 0005 downgrade** restores the exact 0004 schema and keeps every row of `jobs`,
+  `applications`, `collection_runs` and the original `emails` columns, but destroys Gmail-only
+  data (encrypted token, sync history, drafts, extracted fields, application links). Disconnect
+  first and copy `data/app.db` before upgrading or downgrading a real database.
+
 ## Migrations
 
 ```bash

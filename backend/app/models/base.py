@@ -37,3 +37,12 @@ class CreatedAtMixin:
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), default=utcnow, nullable=False, index=True
     )
+
+
+def json_shape(column: str, kind: str, *, nullable: bool = True) -> str:
+    """SQL fragment: the column holds a JSON ``array`` or ``object`` (and never the JSON literal null).
+
+    ``CASE`` guards ``json_type`` so malformed text yields a plain CHECK failure instead of an error.
+    """
+    shape = f"CASE WHEN json_valid({column}) THEN json_type({column}) = '{kind}' ELSE 0 END"
+    return f"({column} IS NULL OR {shape})" if nullable else shape
