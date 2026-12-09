@@ -54,6 +54,8 @@ _CATALOG: dict[str, tuple[str, ...]] = {
 
 # Hierarchy: having X also satisfies a requirement for Y.
 IMPLIES: dict[str, frozenset[str]] = {
+    "tailwind css": frozenset({"css"}),  # Tailwind is a CSS framework
+    "sap gateway": frozenset({"sap"}),  # SAP Gateway is an SAP product: having it evidences SAP integration
     "spring boot": frozenset({"spring"}),
     "spring security": frozenset({"spring"}),
     "spring data jpa": frozenset({"spring", "jpa"}),
@@ -64,18 +66,20 @@ IMPLIES: dict[str, frozenset[str]] = {
 # Transferable families: a missing skill is only *partially* covered by a family sibling.
 FAMILIES: dict[str, frozenset[str]] = {
     "relational databases": frozenset({"postgresql", "mysql", "oracle", "sqlite", "sql server", "sql"}),
-    "nosql": frozenset({"mongodb", "cassandra", "redis", "elasticsearch", "firebase"}),
+    # Redis (key-value cache) and Firebase (BaaS) are deliberately NOT siblings of the document stores.
+    "document / wide-column stores": frozenset({"mongodb", "cassandra"}),
     "python web frameworks": frozenset({"fastapi", "flask", "django"}),
-    "js frontend frameworks": frozenset({"react", "vue", "angular", "svelte", "next.js"}),
-    "cross-platform mobile": frozenset({"react native", "flutter", "ionic"}),
+    # Angular and Svelte are deliberately absent: owning React/Vue does not evidence them (see NO_TRANSFER).
+    "react ecosystem": frozenset({"react", "next.js"}),
+    "cross-platform mobile": frozenset({"react native", "ionic"}),  # Flutter (Dart) is a different stack
     "native mobile": frozenset({"android", "ios", "kotlin", "swift"}),
+    "jvm languages": frozenset({"java", "kotlin", "scala"}),
     "cloud platforms": frozenset({"aws", "azure", "gcp"}),
     "message brokers": frozenset({"kafka", "rabbitmq", "mqtt"}),
     "bpm platforms": frozenset({"appian", "camunda", "pega", "bpm", "bpmn"}),
     "identity providers": frozenset({"microsoft entra id", "keycloak", "okta"}),
     "auth protocols": frozenset({"saml", "oauth2", "jwt", "sso"}),
     "api styles": frozenset({"rest", "soap", "graphql", "grpc", "openapi"}),
-    "jvm backend": frozenset({"spring boot", "spring", "hibernate", "java", "kotlin"}),
     "node backend": frozenset({"node.js", "express", "nestjs"}),
     "containers": frozenset({"docker", "kubernetes"}),
     "ci tooling": frozenset({"jenkins", "gitlab ci", "github actions", "ci/cd"}),
@@ -84,6 +88,20 @@ FAMILIES: dict[str, frozenset[str]] = {
     "agile methods": frozenset({"agile", "scrum", "kanban"}),
     "test frameworks": frozenset({"junit", "pytest", "selenium", "cypress"}),
 }
+
+# Skills that are never credited as "transferable" from a sibling: they are framework/stack specific,
+# so owning a neighbour (React for Angular, React Native for Flutter...) proves nothing about them.
+NO_TRANSFER: frozenset[str] = frozenset({"angular", "svelte", "flutter"})
+
+# Skills too generic to be evidence of specialised experience (years) or to be a job's core.
+GENERIC_SKILLS: frozenset[str] = frozenset({
+    "sql", "rest", "soap", "openapi", "git", "html", "css", "jira", "servicenow", "linux", "bash",
+    "agile", "scrum", "kanban", "jwt", "ci/cd",
+})
+
+# Profile skills that may be evidenced by an experience/achievement *tag* (practices and
+# architecture styles, not products): products must appear in `technologies`.
+TAG_EVIDENCE_SKILLS: frozenset[str] = frozenset({"agile", "scrum", "kanban", "microservices", "rfid", "iot"})
 
 _ALIAS_TO_CANONICAL: dict[str, str] = {}
 for _canon, _aliases in _CATALOG.items():
@@ -143,6 +161,17 @@ def find_skills(text: str) -> dict[str, int]:
     return found
 
 
+def find_skill_spans(text: str) -> list[tuple[str, int, int]]:
+    """Every catalogue skill mention in `text` as (canonical, start, end), in reading order."""
+    spans: list[tuple[str, int, int]] = []
+    for match in _finder().finditer(text):
+        surface = match.group(1)
+        canon = _ALIAS_TO_CANONICAL[surface.lower()]
+        if _surface_ok(surface, canon):
+            spans.append((canon, match.start(), match.end()))
+    return spans
+
+
 def normalize_skill_entry(entry: str) -> set[str]:
     """Normalise one profile skill entry such as 'Spring Data JPA/Hibernate' or 'Android (Java)'.
 
@@ -179,3 +208,11 @@ def contains_skill(text: str, skill: str) -> bool:
     regex = re.compile(f"{_BOUNDARY_BEFORE}({pattern}){_BOUNDARY_AFTER}", re.IGNORECASE)
     return any(_surface_ok(m.group(1), _ALIAS_TO_CANONICAL.get(m.group(1).lower(), skill))
                for m in regex.finditer(text))
+
+
+def transfer_siblings(skill: str, profile_skills: set[str]) -> list[str]:
+    """Profile skills of the same family as `skill` (empty when `skill` never accepts transfer)."""
+    if skill in NO_TRANSFER:
+        return []
+    return sorted({m for fam in families_of(skill) for m in FAMILIES[fam]
+                   if m in profile_skills and m != skill})

@@ -34,7 +34,7 @@ from app.schemas.scoring import (
 
 log = logging.getLogger(__name__)
 
-SCORING_VERSION = 1  # bump when scoring rules change: stored scores then become stale
+SCORING_VERSION = 2  # bump when scoring rules change: stored scores then become stale
 DETERMINISTIC = "deterministic"
 def _now() -> float:  # indirection so tests can move the clock
     return time.monotonic()
@@ -120,7 +120,11 @@ class ScoringService:
         res = d.get("result", {})
         return ScoringRead(
             job_id=job.id, scored=True, score=res.get("score"), confidence=res.get("confidence"),
+            technical_score=res.get("technical_score"),
             recommendation=res.get("recommendation"), summary=res.get("summary"),
+            eligibility_status=(res.get("eligibility") or {}).get("status"),
+            eligibility=res.get("eligibility"), adjustments=res.get("adjustments", []),
+            warnings=res.get("warnings", []),
             matching_skills=res.get("matching_skills", []), missing_skills=res.get("missing_skills", []),
             strengths=res.get("strengths", []), concerns=res.get("concerns", []),
             scoring_provider=job.scoring_provider, scored_at=job.scored_at, is_stale=bool(reasons),
@@ -257,6 +261,7 @@ class ScoringService:
         except ProfileError as exc:
             profile, profile_info = None, {"available": False, "reason": str(exc)}
         by_rec: dict[str, int] = {}
+        by_elig: dict[str, int] = {}
         by_provider: dict[str, int] = {}
         dist = {"0-24": 0, "25-49": 0, "50-74": 0, "75-100": 0}
         scores: list[int] = []
@@ -278,6 +283,9 @@ class ScoringService:
                 by_provider[job.scoring_provider or "unknown"] = by_provider.get(job.scoring_provider or "unknown", 0) + 1
                 rec = ((job.scoring_details or {}).get("result", {})).get("recommendation", "unknown")
                 by_rec[rec] = by_rec.get(rec, 0) + 1
+                elig = ((job.scoring_details or {}).get("result", {}).get("eligibility") or {}).get("status")
+                if elig:
+                    by_elig[elig] = by_elig.get(elig, 0) + 1
                 if rec == Recommendation.INSUFFICIENT_INFORMATION.value:
                     insufficient += 1
                 if profile is not None and self.stale_reasons(job, profile):
@@ -289,6 +297,6 @@ class ScoringService:
             total_jobs=total, scored=scored, unscored=unscored, insufficient_information=insufficient,
             manual_scores=manual, stale=stale,
             average_score=round(sum(scores) / len(scores), 1) if scores else None,
-            by_recommendation=by_rec, by_provider=by_provider, score_distribution=dist,
+            by_recommendation=by_rec, by_provider=by_provider, by_eligibility=by_elig, score_distribution=dist,
             last_scored_at=last, ai=ai_status(self._settings), profile=profile_info,
         )

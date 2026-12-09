@@ -111,7 +111,9 @@ class ProfileExperience(BaseModel):
     start: date
     end: date | None
     months: int
-    skills: list[str]  # canonical skills evidenced by this experience
+    skills: list[str]  # canonical skills evidenced by this experience (technologies + allow-listed tags)
+    tag_skills: list[str] = []  # the subset evidenced only by a tag (traceable via Profile.skill_evidence)
+    internship: bool = False  # internship / PFE: counted at reduced weight in experience years
     text: str  # role + achievements (for matching)
 
 
@@ -132,6 +134,8 @@ class Profile(BaseModel):
     roles: list[str]
     experiences: list[ProfileExperience]
     total_years: float  # union of all experience periods (overlaps counted once)
+    professional_years: float = 0.0  # same, internships excluded
+    skill_evidence: dict[str, list[str]] = {}  # skills proven by CV tags -> where (traceability)
     education: list[ProfileEducation]
     highest_education_level: int
     languages: list[LanguageEntry]

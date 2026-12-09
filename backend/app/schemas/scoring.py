@@ -14,6 +14,31 @@ class Recommendation(StrEnum):
     INSUFFICIENT_INFORMATION = "insufficient_information"
 
 
+class EligibilityStatus(StrEnum):
+    ELIGIBLE = "eligible"
+    INELIGIBLE = "ineligible"
+    UNKNOWN = "unknown"  # needs verification (e.g. foreign work authorisation not documented)
+
+
+class EligibilityResult(BaseModel):
+    """Can the candidate (as documented in the profile) actually take this job? Independent of skills."""
+
+    status: EligibilityStatus = EligibilityStatus.UNKNOWN
+    work_mode: str = "unknown"  # remote | hybrid | onsite | unknown
+    reasons: list[str] = []  # why ineligible / unknown (quotes from the posting)
+    to_verify: list[str] = []  # things the candidate must check before applying
+    evidence: list[str] = []  # posting excerpts that determined the work mode
+
+
+class ScoreAdjustment(BaseModel):
+    """A rule that moved the displayed score away from the raw technical score."""
+
+    kind: str  # core_skill_penalty | core_skill_cap | ineligible_cap
+    points: float | None = None  # points removed (penalty)
+    cap: int | None = None  # maximum score imposed
+    reason: str
+
+
 class DimensionScore(BaseModel):
     name: str
     weight: float  # nominal points out of 100
@@ -36,6 +61,9 @@ class SkillAnalysis(BaseModel):
     missing_required: list[str] = []
     missing_preferred: list[str] = []
     transferable: list[TransferableSkill] = []
+    core: list[str] = []  # skills the job is about (title / mandatory / repeated)
+    missing_core: list[str] = []  # core skills absent from the profile (a transfer never satisfies a core skill)
+    alternatives: list[list[str]] = []  # "A or B" groups: one match is enough
 
 
 class ScoreResult(BaseModel):
@@ -43,8 +71,17 @@ class ScoreResult(BaseModel):
 
     score: int | None = Field(
         default=None, ge=0, le=100,
-        description="0-100, or null when the job gives too little information to score honestly.",
+        description="Displayed (adjusted) score 0-100, or null when the job gives too little information. "
+                    "Equals technical_score unless eligibility or missing core skills capped it.",
     )
+    technical_score: int | None = Field(
+        default=None, ge=0, le=100,
+        description="Raw weighted compatibility before eligibility / core-skill adjustments.",
+    )
+    eligibility: EligibilityResult = Field(default_factory=EligibilityResult)
+    adjustments: list[ScoreAdjustment] = []
+    warnings: list[str] = []
+    confidence_factors: list[str] = []
     confidence: float = Field(ge=0, le=1)
     recommendation: Recommendation
     summary: str
@@ -65,8 +102,13 @@ class ScoringRead(BaseModel):
     job_id: uuid.UUID
     scored: bool
     score: int | None = None
+    technical_score: int | None = None
     confidence: float | None = None
     recommendation: Recommendation | None = None
+    eligibility_status: EligibilityStatus | None = None
+    eligibility: EligibilityResult | None = None
+    adjustments: list[ScoreAdjustment] = []
+    warnings: list[str] = []
     summary: str | None = None
     matching_skills: list[str] = []
     missing_skills: list[str] = []
@@ -127,6 +169,7 @@ class ScoringStats(BaseModel):
     average_score: float | None
     by_recommendation: dict[str, int]
     by_provider: dict[str, int]
+    by_eligibility: dict[str, int] = {}
     score_distribution: dict[str, int]
     last_scored_at: UTCDatetime | None
     ai: dict[str, Any]

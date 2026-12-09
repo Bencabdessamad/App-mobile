@@ -12,7 +12,9 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from app.matching.skills import normalize_skill_entry
+import re
+
+from app.matching.skills import TAG_EVIDENCE_SKILLS, canonical, normalize_skill_entry
 
 from .models import (
     ExperienceEntry,
@@ -92,6 +94,34 @@ def _experience_skills(exp: ExperienceEntry) -> set[str]:
     return {s for s in skills if s}
 
 
+_INTERNSHIP = re.compile(r"stagiaire|\bintern(?:ship)?\b|\bstage\b|\bpfe\b|apprenti|alternan", re.I)
+
+
+def is_internship(role: str) -> bool:
+    return bool(_INTERNSHIP.search(role))
+
+
+def _tag_skills(exp: ExperienceEntry) -> dict[str, str]:
+    """Skills evidenced by a tag (experience tags and achievement tags) -> source description.
+
+    Only practices / architecture styles (agile, microservices, ...) are accepted: a *product* name in
+    a tag can be context (e.g. "azure" on a migration achievement), so products must be listed in
+    `technologies`. Every accepted skill keeps a pointer to the tag that proves it.
+    """
+    found: dict[str, str] = {}
+    where = f"{exp.company} ({exp.start_date}..{exp.end_date or 'now'})"
+    for tag in exp.tags:
+        c = canonical(tag)
+        if c in TAG_EVIDENCE_SKILLS:
+            found.setdefault(c, f"{where}: experience tag '{tag}'")
+    for ach in exp.achievements:
+        for tag in ach.tags:
+            c = canonical(tag)
+            if c in TAG_EVIDENCE_SKILLS:
+                found.setdefault(c, f"{where}: achievement tag '{tag}'")
+    return found
+
+
 def _parse_preferences(cv: MasterCV) -> WorkPreferences:
     p = cv.profile
     explicit = p.preferences
@@ -141,21 +171,31 @@ def build_profile(data: object, *, today: date | None = None) -> Profile:
 
     experiences: list[ProfileExperience] = []
     evidenced: set[str] = set()
+    skill_evidence: dict[str, list[str]] = {}
     periods: list[tuple[date, date]] = []
+    pro_periods: list[tuple[date, date]] = []
     for exp in cv.experiences:
         start = _month_start(exp.start_date)
         end = _month_start(exp.end_date) if exp.end_date else date(today.year, today.month, 1)
         if end < start:
             end = start
         skills = _experience_skills(exp)
+        tagged = _tag_skills(exp)
+        for skill, source in tagged.items():
+            skill_evidence.setdefault(skill, []).append(source)
+        tag_only = sorted(set(tagged) - skills)
+        skills = skills | set(tagged)
         evidenced |= skills
         periods.append((start, end))
+        internship = is_internship(exp.role)
+        if not internship:
+            pro_periods.append((start, end))
         experiences.append(
             ProfileExperience(
                 role=exp.role, company=exp.company, start=start,
                 end=_month_start(exp.end_date) if exp.end_date else None,
                 months=_month_index(end) - _month_index(start) + 1,
-                skills=sorted(skills),
+                skills=sorted(skills), tag_skills=tag_only, internship=internship,
                 text=" ".join([exp.role, *[a.text for a in exp.achievements]]),
             )
         )
@@ -183,6 +223,8 @@ def build_profile(data: object, *, today: date | None = None) -> Profile:
         roles=roles,
         experiences=experiences,
         total_years=round(union_months(periods) / 12, 1),
+        professional_years=round(union_months(pro_periods) / 12, 1),
+        skill_evidence=skill_evidence,
         education=education,
         highest_education_level=max(levels, default=LEVEL_NONE),
         languages=cv.languages,

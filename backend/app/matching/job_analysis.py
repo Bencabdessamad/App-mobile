@@ -10,7 +10,8 @@ from app.profile.loader import (
     LEVEL_MASTER,
 )
 
-from .skills import find_skills
+from .geo import GeoSignals, analyze_geo
+from .skills import GENERIC_SKILLS, find_skill_spans, find_skills
 
 _HEADING_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("ignore", re.compile(
@@ -39,21 +40,27 @@ _JUNIOR_TITLE = re.compile(r"\b(junior|jr\.?|intern(ship)?|stagiaire|entry[- ]le
 
 _EDU_PATTERNS: list[tuple[int, re.Pattern[str]]] = [
     (LEVEL_DOCTORATE, re.compile(r"\bph\.?d\b|doctorate|doctorat", re.I)),
-    (LEVEL_MASTER, re.compile(r"\bmaster'?s?\b|\bm\.?sc\b|bac\s*\+\s*5|diplôme d'ingénieur|engineering degree|ingénieur d'état", re.I)),
-    (LEVEL_BACHELOR, re.compile(r"\bbachelor'?s?\b|\bb\.?sc\b|licence|bac\s*\+\s*[34]\b|\b(?:university |college )?degree\b", re.I)),
-    (LEVEL_ASSOCIATE, re.compile(r"\bassociate'?s? degree\b|\bdut\b|\bbts\b|bac\s*\+\s*2", re.I)),
+    (LEVEL_MASTER, re.compile(r"\bmaster(?:'?s|’s)?\b|\bm\.?sc\b|bac\s*\+\s*5|diplôme d'ingénieur|engineering degree|ingénieur d'état", re.I)),
+    (LEVEL_BACHELOR, re.compile(r"\bbachelor(?:'?s|’s)?\b|\bb\.?sc\b|licence|bac\s*\+\s*[34]\b", re.I)),
+    (LEVEL_ASSOCIATE, re.compile(r"\bassociate(?:'?s|’s)? degree\b|\bdut\b|\bbts\b|bac\s*\+\s*2", re.I)),
 ]
+_EDU_GENERIC = re.compile(r"\b(?:university |college )?degree\b|\bdiplôme\b", re.I)
+_EDU_ALTERNATIVE = re.compile(r"\bor\b|\bou\b|/|\band/or\b|\bequivalent\b", re.I)
+_EDU_CUMULATIVE = re.compile(r"\band\b(?!/or)|\bet\b|&", re.I)
 
-_REMOTE = re.compile(r"\bremote(?:ly)?\b|télétravail|work from home|\bwfh\b|fully distributed|work from anywhere", re.I)
-_HYBRID = re.compile(r"\bhybrid|hybride", re.I)
-_ONSITE = re.compile(r"on[- ]?site|sur site|in[- ]office|présentiel|office[- ]based", re.I)
-_GLOBAL_LOC = re.compile(r"worldwide|anywhere|global|international|\bworld\b|any ?where", re.I)
-_COMPATIBLE_REGIONS = re.compile(r"morocco|maroc|africa|afrique|\bemea\b|\bmena\b|north africa", re.I)
-_RESTRICTED_REGIONS = re.compile(
-    r"\busa?\b|u\.s\.|united states|\bcanada\b|\buk\b|united kingdom|\beurope\b|\beu\b|european union|"
-    r"\blatam\b|latin america|\bapac\b|\basia\b|\bindia\b|\baustralia\b|\bgermany\b|\bfrance\b|\bspain\b|"
-    r"\bnetherlands\b|\bbrazil\b|\bmexico\b|\bargentina\b|\bpoland\b|\bportugal\b|\bireland\b|\bsingapore\b|"
-    r"\bnorth america\b|\bamericas?\b", re.I)
+
+def _education_requirement(line: str) -> int | None:
+    """Minimum level a line asks for. "Master's or PhD" -> Master (alternatives: lowest accepted);
+    "Bachelor's and Master's" -> Master (cumulative: highest); a lone "degree" -> Bachelor."""
+    levels = [lvl for lvl, pat in _EDU_PATTERNS if pat.search(line)]
+    if not levels:
+        return LEVEL_BACHELOR if _EDU_GENERIC.search(line) else None
+    if len(levels) == 1:
+        return levels[0]
+    if _EDU_CUMULATIVE.search(line) and not _EDU_ALTERNATIVE.search(line):
+        return max(levels)
+    return min(levels)
+
 
 _EMPLOYMENT = [
     ("internship", re.compile(r"internship|\bintern\b|stage\b|stagiaire", re.I)),
@@ -65,9 +72,14 @@ _EMPLOYMENT = [
 
 # Role families: keyword signals in a job title/description, and the profile skills proving the family.
 ROLE_FAMILIES: dict[str, tuple[re.Pattern[str], frozenset[str], int]] = {
-    "backend": (re.compile(r"back[- ]?end|server[- ]side|api (developer|engineer)|java developer|python developer|java engineer", re.I),
+    "backend": (re.compile(
+        r"back[- ]?end|server[- ]side|api (developer|engineer)|"
+        r"\b(?:java|python|node(?:\.?js)?|spring(?: boot)?|golang|\.net|c#|php|ruby|kotlin|scala)\b"
+        r"[\w\s/+.#&-]{0,30}?\b(?:software\s+)?(?:developer|engineer|programmer)\b", re.I),
                 frozenset({"java", "spring boot", "python", "fastapi", "node.js", "rest"}), 2),
-    "frontend": (re.compile(r"front[- ]?end|ui developer|react developer|vue developer|web developer", re.I),
+    "frontend": (re.compile(
+        r"front[- ]?end|ui developer|\b(?:react|vue|angular|svelte|next\.?js)\b[\w\s/+.#&-]{0,20}?"
+        r"\b(?:developer|engineer)\b|web developer", re.I),
                  frozenset({"react", "vue", "angular", "typescript", "javascript"}), 2),
     "fullstack": (re.compile(r"full[- ]?stack", re.I),
                   frozenset({"react", "vue", "java", "spring boot", "python", "node.js"}), 3),
@@ -98,6 +110,13 @@ EDUCATION_LEVELS = {"associate": LEVEL_ASSOCIATE, "bachelor": LEVEL_BACHELOR,
 class JobRequirements:
     required_skills: list[str] = field(default_factory=list)
     preferred_skills: list[str] = field(default_factory=list)
+    # "A or B or C": one matching member is enough. Members also appear in the flat lists above.
+    required_groups: list[list[str]] = field(default_factory=list)
+    preferred_groups: list[list[str]] = field(default_factory=list)
+    # Skills the job is *about*: named in the title, asked with a years requirement / strength word,
+    # or repeated. Generic skills (SQL, REST, Git...) are never core.
+    core_skills: list[str] = field(default_factory=list)
+    title_skills: list[str] = field(default_factory=list)
     years_required: int | None = None
     seniority: str | None = None  # junior | senior | lead
     education_level: int | None = None
@@ -105,6 +124,7 @@ class JobRequirements:
     hybrid: bool = False
     onsite: bool = False
     geography: str = "unknown"  # global | compatible | restricted | local | unknown
+    geo: GeoSignals = field(default_factory=GeoSignals)
     location_text: str = ""
     employment_type: str | None = None
     role_families: list[str] = field(default_factory=list)
@@ -147,24 +167,50 @@ def _classify_lines(description: str) -> list[tuple[str, str]]:
     return out
 
 
-def _detect_location(req: JobRequirements, location: str, text_head: str, source: str) -> None:
-    loc = location.strip()
-    req.location_text = loc
-    combined = f"{loc} {text_head}"
-    req.remote = bool(_REMOTE.search(combined)) or source == "remotive"
-    req.hybrid = bool(_HYBRID.search(combined))
-    req.onsite = bool(_ONSITE.search(combined)) and not req.remote
-    if not loc:
-        req.geography = "unknown"
-        return
-    if _COMPATIBLE_REGIONS.search(loc):
-        req.geography = "compatible"
-    elif _GLOBAL_LOC.search(loc) and not _RESTRICTED_REGIONS.search(loc):
-        req.geography = "global"
-    elif _RESTRICTED_REGIONS.search(loc):
-        req.geography = "restricted"
-    else:
-        req.geography = "local"  # a named place we cannot classify; compared with the profile's home
+_OR_JOINER = re.compile(r"\s*(?:,\s*)?\b(?:or|ou)\b\s*(?:either\s+)?", re.I)
+_CORE_MARK = re.compile(
+    r"\bstrong\b|\badvanced\b|\bexpert(?:ise)?\b|\bproficien\w*|\bdeep\b|\bsolid\b|\bextensive\b|\bin-depth\b|"
+    r"\bproven\b|\bhands-on\b|\bmastery\b|\bconfirmé\b|\bmaîtrise\b|\bsolide\b|\bavancé\b", re.I)
+
+
+def _alternative_groups(line: str) -> list[list[str]]:
+    """Skills joined by "or" on one line: ["java", "python", "c++"] for "Java or Python or C++"."""
+    spans = find_skill_spans(line)
+    groups: list[list[str]] = []
+    chain: list[str] = []
+    for i, (skill, start, end) in enumerate(spans):
+        if chain and i > 0 and _OR_JOINER.fullmatch(line[spans[i - 1][2]:start]):
+            if skill not in chain:
+                chain.append(skill)
+            continue
+        if len(chain) > 1:
+            groups.append(chain)
+        chain = [skill]
+    if len(chain) > 1:
+        groups.append(chain)
+    return groups
+
+
+def _years_in(line: str) -> list[int]:
+    out: list[int] = []
+    for lo, _hi in _YEARS_RANGE.findall(line):
+        out.append(int(lo))
+    if not _YEARS_RANGE.search(line):
+        out.extend(int(n) for n in _YEARS_SINGLE.findall(line))
+    return out
+
+
+# Core skills -> role family they imply when the title itself is only "engineer/developer".
+_SKILL_FAMILY: dict[str, str] = {
+    **{k: "backend" for k in ("java", "spring boot", "spring", "python", "fastapi", "django", "flask", "node.js",
+                              "express", "nestjs", ".net", "golang", "php", "laravel", "symfony", "kotlin")},
+    **{k: "frontend" for k in ("react", "vue", "angular", "svelte", "next.js")},
+    **{k: "mobile" for k in ("react native", "flutter", "android", "ios", "swift")},
+    **{k: "bpm" for k in ("appian", "camunda", "pega", "bpmn", "bpm")},
+    **{k: "ai_ml" for k in ("machine learning", "deep learning", "pytorch", "tensorflow", "nlp", "llm")},
+    **{k: "devops" for k in ("kubernetes", "terraform", "ansible", "jenkins")},
+    **{k: "identity_security" for k in ("microsoft entra id", "saml", "keycloak", "okta")},
+}
 
 
 def analyze_job(
@@ -173,39 +219,74 @@ def analyze_job(
 ) -> JobRequirements:
     desc = (description or "").strip()
     req = JobRequirements(description_length=len(desc), has_title=bool(title.strip()))
+    lines = _classify_lines(desc)
 
     required: dict[str, int] = {}
     preferred: dict[str, int] = {}
-    for skill in find_skills(title):
+    singles: set[str] = set()  # skills asked for on their own (not only inside an "A or B" group)
+    req_groups: list[list[str]] = []
+    pref_groups: list[list[str]] = []
+    core: set[str] = set()
+    mentions: dict[str, int] = {}  # number of distinct lines naming a skill (title included)
+
+    title_found = find_skills(title)
+    for skill in title_found:
         required[skill] = 0  # a skill named in the title is always required
-    for mode, line in _classify_lines(desc):
+        singles.add(skill)
+        mentions[skill] = 1
+        if skill not in GENERIC_SKILLS:
+            core.add(skill)
+    req.title_skills = sorted(title_found)
+
+    for mode, line in lines:
         found = find_skills(line)
-        if not found:
+        if not found or mode == "ignore":
             continue
-        if mode == "ignore":
-            continue
+        for skill in found:
+            mentions[skill] = mentions.get(skill, 0) + 1
         if _INLINE_PREFERRED.search(line):
-            bucket = preferred
+            bucket, is_pref = preferred, True
         elif _INLINE_REQUIRED.search(line) or mode == "required":
-            bucket = required
+            bucket, is_pref = required, False
         elif mode == "preferred":
-            bucket = preferred
+            bucket, is_pref = preferred, True
         else:
-            bucket = required  # default: a skill asked for in the body is a requirement
+            bucket, is_pref = required, False  # default: a skill asked for in the body is a requirement
         for skill, pos in found.items():
             bucket.setdefault(skill, pos)
+        groups = _alternative_groups(line)
+        grouped = {m for g in groups for m in g}
+        (pref_groups if is_pref else req_groups).extend(groups)
+        if not is_pref:
+            singles.update(set(found) - grouped)
+            strong = bool(_CORE_MARK.search(line) or _years_in(line))
+            if strong:
+                core.update(sk for sk in found if sk not in GENERIC_SKILLS)
+    # a skill repeated in the posting (intro, duties, requirements) is what the job is about
+    for skill, n in mentions.items():
+        if n >= 2 and skill in required and skill not in GENERIC_SKILLS:
+            core.add(skill)
+
+    # groups: a member also required on its own makes the group moot; keep each group once
+    def clean(groups: list[list[str]], pool: dict[str, int]) -> list[list[str]]:
+        out: list[list[str]] = []
+        for g in groups:
+            members = [m for m in dict.fromkeys(g) if m in pool]
+            if len(members) > 1 and not (set(members) & singles) and members not in out:
+                out.append(members)
+        return out
+
+    req.required_groups = clean(req_groups, required)
+    req.preferred_groups = clean([g for g in pref_groups if not (set(g) & set(required))], preferred)
     req.required_skills = sorted(required)
     req.preferred_skills = sorted(s for s in preferred if s not in required)
+    req.core_skills = sorted(core & set(required))
 
     # experience
     years: list[int] = []
-    for _, line in _classify_lines(desc):
-        if not _EXPERIENCE_WORD.search(line):
-            continue
-        for lo, _hi in _YEARS_RANGE.findall(line):
-            years.append(int(lo))
-        if not _YEARS_RANGE.search(line):
-            years.extend(int(n) for n in _YEARS_SINGLE.findall(line))
+    for _, line in lines:
+        if _EXPERIENCE_WORD.search(line):
+            years.extend(_years_in(line))
     years = [y for y in years if 0 < y <= 20]
     req.years_required = max(years) if years else None
     if _LEAD_TITLE.search(title):
@@ -219,18 +300,23 @@ def analyze_job(
         if req.years_required:
             req.notes.append(f"experience inferred from the {req.seniority} title")
 
-    # education: lowest level among non-"preferred" mentions
+    # education: lowest level among the non-"preferred" lines; alternatives on one line -> lowest accepted
     levels: list[int] = []
-    for _, line in _classify_lines(desc):
+    for _, line in lines:
         if _INLINE_PREFERRED.search(line):
             continue
-        for level, pattern in _EDU_PATTERNS:
-            if pattern.search(line):
-                levels.append(level)
-                break
+        level = _education_requirement(line)
+        if level is not None:
+            levels.append(level)
     req.education_level = min(levels) if levels else None
 
-    _detect_location(req, location or "", f"{title}\n{desc[:600]}", source)
+    geo = analyze_geo(title=title, location=location, description=desc, source=source)
+    req.geo = geo
+    req.location_text = geo.location_text
+    req.remote = geo.work_mode == "remote"
+    req.hybrid = geo.work_mode == "hybrid"
+    req.onsite = geo.work_mode == "onsite"
+    req.geography = geo.geography
 
     if employment_type:
         req.employment_type = employment_type
@@ -247,5 +333,15 @@ def analyze_job(
         fams = [n for n, (pat, _, _) in ROLE_FAMILIES.items() if n != GENERIC_FAMILY and pat.search(head)][:2]
     if not fams and ROLE_FAMILIES[GENERIC_FAMILY][0].search(title):
         fams = [GENERIC_FAMILY]
+    if fams == [GENERIC_FAMILY] and req.core_skills:
+        # "Software Engineer": the technologies it is about say which kind
+        votes: dict[str, int] = {}
+        for sk in req.core_skills:
+            if fam := _SKILL_FAMILY.get(sk):
+                votes[fam] = votes.get(fam, 0) + 1
+        if votes:
+            best = max(votes.values())
+            fams = [f for f, v in votes.items() if v == best][:1]
+            req.notes.append(f"role family '{fams[0]}' inferred from the core technologies")
     req.role_families = fams
     return req

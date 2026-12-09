@@ -103,7 +103,7 @@ def test_transferable_skills_get_partial_credit_and_are_reported(profile) -> Non
     r = score_job(job("Data Engineer", "Requirements:\n- SQL Server\n- Python"), profile)
     assert [t.required for t in r.skills.transferable] == ["sql server"]
     assert "sql server" not in r.missing_skills
-    assert dim(r, "skills").ratio == pytest.approx((1 + 0.5) / 2, abs=0.01)
+    assert dim(r, "skills").ratio == pytest.approx((1 + 0.25) / 2, abs=0.01)
 
 
 def test_implied_skills_match(profile) -> None:  # type: ignore[no-untyped-def]
@@ -132,8 +132,9 @@ def test_education_requirement(profile) -> None:  # type: ignore[no-untyped-def]
 
 @pytest.mark.parametrize(
     ("location", "expected_ratio", "geography"),
-    [("Worldwide", 1.0, "global"), ("USA Only", 0.1, "restricted"), ("Europe", 0.1, "restricted"),
-     ("EMEA", 1.0, "compatible"), ("Rabat, Morocco", 1.0, "compatible"), ("Rabat", 1.0, "local"), ("Berlin", 0.0, "local")],
+    [("Worldwide", 1.0, "global"), ("USA Only", 0.0, "restricted"), ("Europe", 0.1, "restricted"),
+     ("EMEA", 1.0, "compatible"), ("Rabat, Morocco", 0.8, "compatible"), ("Rabat", 0.8, "compatible"),
+     ("Berlin", 0.1, "restricted")],
 )
 def test_location_compatibility(profile, location: str, expected_ratio: float, geography: str) -> None:  # type: ignore[no-untyped-def]
     j = job(description="Requirements:\n- Java", location=location, source="x")

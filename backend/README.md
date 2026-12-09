@@ -229,11 +229,11 @@ Score 0-100 = weighted average of six dimensions (weights are configurable in `a
 
 | Dimension | Points | How it is judged |
 |---|---|---|
-| Skills & technologies | 30 | Required skills (80 %) vs preferred skills (20 %). A required skill is *matched* only if the profile has it (or implies it, e.g. Spring Security -> Spring); a missing one covered by a same-family skill (e.g. SQL Server vs PostgreSQL) is *transferable* and earns 50 %. Each skill counts once: repeating a keyword gains nothing |
-| Experience | 20 | Years required by the posting (or implied by "senior"/"lead") vs *relevant* years (periods using the matched skills; total years when no skills are named) |
-| Role & responsibilities | 20 | Role families of the job (backend, mobile, integration, BPM, AI/ML, identity, DevOps...) vs families evidenced by the profile; a bare "engineer/developer" title is capped at 40 % |
+| Skills & technologies | 30 | Required skills (80 %) vs preferred skills (20 %). A required skill is *matched* only if the profile has it (or implies it, e.g. Spring Security -> Spring); a missing one covered by a same-family skill (e.g. SQL Server vs PostgreSQL) is *transferable* and earns only 25 % and is never counted as mastered (Angular, Svelte and Flutter accept no transfer). "A or B or C" is one requirement: a single match is enough. Each skill counts once |
+| Experience | 20 | Years required by the posting (or implied by "senior"/"lead") vs years of experience in the job's *core* skills: only experiences that really list the skill (technologies or allow-listed CV tags) count, overlaps once, generic skills (SQL, REST, Git...) excluded, internship-only months at 50 %. When no specialised skill can anchor the figure, total professional years are used and confidence is lowered |
+| Role & responsibilities | 20 | Role families of the job (backend, mobile, integration, BPM, AI/ML, identity, DevOps...) vs families evidenced by the profile; a bare "engineer/developer" title takes its family from the core technologies, else is capped at 40 % |
 | Education | 10 | Required level (bachelor / master / doctorate...) vs highest completed level |
-| Location & remote | 10 | Geography of the offer vs the profile's home area and remote preference; a regional restriction excluding Morocco scores 10 % and blocks `strong_match` |
+| Location & remote | 10 | Geography of the offer vs the profile's home area and remote preference; see *Eligibility* below: hybrid Rabat/Salé/Témara 100 %, hybrid in another Moroccan city 85 %, remote worldwide 100 %, a foreign restriction 0 % |
 | Employment preferences | 10 | Employment type / minimum salary vs *explicit* profile preferences |
 
 *Required vs preferred:* skills in the title or under "Requirements"-like headings are required; "nice to have",
@@ -242,17 +242,46 @@ A dimension the data cannot support (e.g. no education requirement, or the profi
 preferences) is **not evaluated**: its weight is redistributed over the evaluated dimensions instead of being
 awarded or refused, and it lowers confidence.
 
-*Confidence* (0-1) = 65 % how informative the posting is (description length, number of recognised skills,
-title, location) + 35 % share of evaluable weight. If it is below 0.35, or under 40 points are evaluable, the
+*Confidence* (0-1) = 65 % how informative the posting is (length, recognised specific skills, title, work
+mode + place, stated years/education) + 35 % share of evaluable weight, minus penalties when the assessment itself
+is shaky (unreliable experience years, generic role); listed in `confidence_factors`. It says how far the evaluation
+can be trusted, not how well the job fits: read it together with `eligibility` and `recommendation`. If it is below 0.35, or under 40 points are evaluable, the
 posting is `insufficient_information` and **no score is stored** (`score = null`) rather than an invented one.
+
+### Eligibility, core skills and the adjusted score
+
+The result keeps three things apart: `technical_score` (the weighted average above, never destroyed),
+`score` (the displayed score, after the rules below) and `eligibility` (`eligible` / `ineligible` / `unknown`,
+with `reasons`, `to_verify` and the posting excerpts that decided the work mode). `adjustments` lists every rule
+that moved `score`; `warnings` repeats what the user must know before applying.
+
+*Work mode and geography* are read from the whole posting, not only the location field: negations ("No remote
+work", "not remote", "on-site only", "remote not available", "pas de télétravail") are never remote; hybrid
+("hybrid", "3 days in office") is never also on-site; "5 days in office" is on-site. Residency restrictions
+("US residents only", "must be located in the EU", "Remote - Canada") and a remote role whose location field is a
+foreign region are **ineligible**; so are on-site/hybrid roles abroad (the profile states hybrid Morocco or
+international remote). A foreign work-authorisation requirement ("must be authorized to work in the US", security
+clearance, "no visa sponsorship") is **not** assumed either way: it yields `unknown` with a `to_verify` entry, because
+the profile documents no such authorisation. Relocation/visa support turns an on-site role abroad into `unknown`.
+Moroccan cities (Rabat, Salé, Témara, Casablanca, Tanger, Marrakech...) are compatible with a profile based in Rabat.
+
+*Rules:* `ineligible` -> `weak_match`, displayed score capped at 35. `unknown` -> never `strong_match`, confidence
+capped at 0.65. *Core skills* (named in the title, asked with a years requirement or a strength word such as
+"strong/advanced/solid", or repeated) must be held by the profile: one missing core skill costs 12 points and blocks
+`strong_match`; the skill named in the title, or two or more core skills missing, caps the score at 45 (`weak_match`).
+Missing skills always stay listed in `missing_skills` / `skills.missing_core`.
+
+*Evidence from the CV:* a skill is evidenced by an experience's `technologies`, and practice/architecture skills
+(agile, microservices, rfid, iot) also by experience/achievement `tags`, traced in `profile.skill_evidence`.
+Product names in tags are context, not evidence. Nothing is added by proximity.
 
 ### Score interpretation
 
 | Recommendation | Meaning |
 |---|---|
-| `strong_match` | score >= 75, confidence >= 0.5, >= 60 % of required skills covered, no geographic blocker |
+| `strong_match` | score >= 75, confidence >= 0.5, >= 60 % of required skills covered, eligibility `eligible`, location fit >= 0.6, no core skill missing |
 | `possible_match` | score 50-74 (or >= 75 but not meeting the conditions above) |
-| `weak_match` | score < 50 |
+| `weak_match` | score < 50, or the job is `ineligible`, or core skills are missing |
 | `insufficient_information` | not enough information; `score` is `null` |
 
 Each result carries `matching_skills`, `missing_skills`, `strengths`, `concerns`, `summary`, per-dimension
@@ -303,7 +332,7 @@ over are reported as `deferred`.
 
 Deterministic skill detection relies on a built-in vocabulary (`app/matching/skills.py`); skills outside it are
 only found if the AI extracts them. Messages are generated in English. Language requirements (e.g. "fluent German")
-are not scored. Remotive postings are assumed remote.
+are not scored. Remotive postings are assumed remote. Eligibility reads the posting text with patterns (English/French): unusual wording can be missed, so `unknown` and `to_verify` are advisory, and a restriction detected in text is evidence to check, not legal advice.
 
 ## Migrations
 
