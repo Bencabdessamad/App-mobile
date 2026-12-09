@@ -512,6 +512,80 @@ verification: check the console's requirements.
 proxied callback is refused by design). No mail is read or synchronised. A real IPv6-loopback server test is skipped on
 hosts without IPv6 (IPv6 peers are still covered at the ASGI level).
 
+### First real Gmail test on your own computer (local bootstrap)
+
+`python -m app.tools.local_bootstrap` prepares everything for the first OAuth test **without contacting Google and
+without starting OAuth**. It never asks for your Gmail password, never prints or logs a secret (not even in an error),
+never overwrites an existing `.env`, and never deletes, resets or downgrades a database.
+
+| Command | What it does |
+|---|---|
+| `init` | Creates `backend/.env` from `.env.example`: generates `API_ACCESS_TOKEN` and `GMAIL_TOKEN_ENCRYPTION_KEY` (OS CSPRNG), asks for the client ID (visible), the client secret (**hidden input**) and your Gmail address (**required**), fixes the redirect URI. Refuses if `.env` exists or is not git-ignored. |
+| `check` | Validates `.env` (all variables, formats, exact redirect URI, `GMAIL_ENABLED=true`, git status, single worker). Prints names only. |
+| `migrate` | Applies the Alembic migrations after an explicit confirmation (creating a missing database also asks). An existing database is first copied with SQLite's online backup, verified (`integrity_check` + row counts) and kept as `data/app-backup-<UTC>.db` (git-ignored). |
+| `run` | Starts Uvicorn on `127.0.0.1:8000` with **one worker**, after `check` and an up-to-date database. OAuth is **not** started. |
+| `copy-token` | Copies `API_ACCESS_TOKEN` to the clipboard after an explicit confirmation. The value is never shown. |
+
+The redirect URI must be exactly `http://localhost:8000/api/v1/gmail/oauth/callback` (the one registered in Google Cloud
+Console). There is no option to use another one.
+
+**macOS (Terminal)** — Python 3.11+ and git installed:
+
+```bash
+cd App-mobile/backend
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m app.tools.local_bootstrap init
+python -m app.tools.local_bootstrap check
+python -m app.tools.local_bootstrap migrate
+python -m app.tools.local_bootstrap run          # leave this window open
+```
+
+**Windows (PowerShell)**:
+
+```powershell
+cd App-mobile\backend
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1      # if blocked: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+pip install -r requirements.txt
+python -m app.tools.local_bootstrap init
+python -m app.tools.local_bootstrap check
+python -m app.tools.local_bootstrap migrate
+python -m app.tools.local_bootstrap run          # leave this window open
+```
+
+Use a real terminal (Terminal, PowerShell, cmd): hidden input is refused when stdin is a pipe, an IDE console or mintty.
+
+**Then, in a second window**, start the flow yourself (the bootstrap never does). Copy the token with
+`python -m app.tools.local_bootstrap copy-token`, then:
+
+```bash
+# macOS: paste the token when prompted; it stays out of your shell history
+read -rs T && curl -s -X POST -H "Authorization: Bearer $T" http://localhost:8000/api/v1/gmail/oauth/start; unset T
+```
+
+```powershell
+# Windows PowerShell
+$t = Read-Host -AsSecureString "token"; $p = [Net.NetworkCredential]::new("", $t).Password
+Invoke-RestMethod -Method Post -Headers @{Authorization = "Bearer $p"} http://localhost:8000/api/v1/gmail/oauth/start; Remove-Variable p
+```
+
+Open the returned `authorization_url` in your browser (the callback only works through `localhost` on this machine),
+accept Google's "unverified app" screen, then check `GET /api/v1/gmail/status`.
+
+**Back up `GMAIL_TOKEN_ENCRYPTION_KEY`** (password manager). If it is lost the stored token cannot be decrypted or
+revoked from here. While the consent screen is in **Testing**, refresh tokens may expire after 7 days (see above).
+
+**Troubleshooting.** `.env already exists`: run `check`, or `init --output .env.new` and merge by hand. `not git-ignored`:
+run from `backend/` inside the repository. `database ... no Alembic version / unknown revision`: the tool refuses to
+touch it; move the file aside yourself. `Port 8000 is already in use`: stop the other process. `redirect_uri_mismatch` at
+Google: the registered URI differs from the canonical one, character for character.
+
+**Tested vs not tested.** The tool and its 100+ tests run on **Linux only**. Not verified on real systems: hidden input
+and `Ctrl+C` in the Windows/macOS consoles, the clipboard tools (`clip`, `pbcopy`), file permissions (Windows ACLs
+instead of `0600`; the file stays git-ignored), and mintty / IDE consoles. Your first run is the real test: if
+something misbehaves, report the message (it contains no secret).
+
 ### Gmail data model and deletion (J1)
 
 Tables: `gmail_accounts` (the single connection: UNIQUE `slot = 1`, AES-256-GCM encrypted refresh
