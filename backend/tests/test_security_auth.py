@@ -20,7 +20,11 @@ from app.main import app, create_app
 
 from .conftest import AUTH_HEADERS, TEST_API_TOKEN, make_settings
 
-PUBLIC_PATHS = {"/health"}  # the only public route (the OAuth callback will be added in J2, with state+PKCE)
+OAUTH_CALLBACK = "/api/v1/gmail/oauth/callback"
+# The only public routes: liveness, and the Google redirect target (guarded by loopback + state + PKCE, see
+# test_gmail_oauth_security.py). Everything else needs the API token.
+PUBLIC_PATHS = {"/health"}
+PUBLIC_ROUTES = PUBLIC_PATHS | {OAUTH_CALLBACK}
 DUMMY = str(uuid.uuid4())
 
 
@@ -55,19 +59,23 @@ def test_every_route_requires_the_token_except_the_public_allowlist(
     get_settings.cache_clear()
     checked = 0
     for method, path in routes:
-        if path in PUBLIC_PATHS:
+        if path in PUBLIC_ROUTES:
             continue
         r = anon_client.request(method, _concrete(path))
         assert r.status_code == 401, f"{method} {path} answered {r.status_code} without a token"
         assert r.headers["www-authenticate"] == "Bearer"
         checked += 1
-    assert checked >= 17
+    assert checked >= 20  # includes the 3 private Gmail routes
+    assert {p for _, p in routes if p in PUBLIC_ROUTES} == PUBLIC_ROUTES  # and both public routes really exist
+    assert {p for _, p in routes if "gmail" in p and p != OAUTH_CALLBACK} >= {
+        "/api/v1/gmail/oauth/start", "/api/v1/gmail/status", "/api/v1/gmail/disconnect"}
 
 
 def test_nothing_unexpected_is_exposed_outside_the_private_prefix() -> None:
     """Outside /api/ only the allowlist exists: no docs, no static mounts, no forgotten debug route."""
     outside = {path for _, path in _all_routes(app) if not path.startswith("/api/")}
     assert outside == PUBLIC_PATHS
+    assert {p for _, p in _all_routes(app) if p.startswith("/api/") and p in PUBLIC_ROUTES} == {OAUTH_CALLBACK}
 
 
 def test_a_future_route_added_to_the_private_router_is_protected_by_default() -> None:
@@ -182,7 +190,8 @@ def test_gmail_cannot_be_enabled_without_its_secrets(monkeypatch: pytest.MonkeyP
     monkeypatch.delenv("API_ACCESS_TOKEN")
     with pytest.raises(ValidationError, match="requires API_ACCESS_TOKEN"):
         make_settings(gmail_enabled=True, gmail_token_encryption_key=generate_key())
-    ok = make_settings(gmail_enabled=True, gmail_token_encryption_key=generate_key(), api_access_token=TEST_API_TOKEN)
+    ok = make_settings(gmail_enabled=True, gmail_token_encryption_key=generate_key(), api_access_token=TEST_API_TOKEN,
+                       gmail_oauth_client_id="cid.apps.googleusercontent.com", gmail_oauth_client_secret="s" * 24)
     assert ok.gmail_enabled
 
 

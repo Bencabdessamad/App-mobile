@@ -49,7 +49,7 @@ Environment variables (or `.env`, which is git-ignored — never commit it):
 | `APP_VERSION` | `0.1.0` | API version |
 | `DEBUG` | `false` | Debug mode / SQL echo. **Also the only mode that serves `/docs`, `/redoc` and `/openapi.json`** |
 | `API_ACCESS_TOKEN` | *(empty)* | **Secret.** The single personal API token (min. 32 characters). Without it every private route answers 503 (fail closed). See [Security](#security) |
-| `GMAIL_ENABLED` | `false` | Gmail integration (not implemented yet; requires the two secrets below when `true`) |
+| `GMAIL_ENABLED` | `false` | Gmail connection (J2: OAuth only; requires the API token, the encryption key and the OAuth client below when `true`) |
 | `GMAIL_TOKEN_ENCRYPTION_KEY` | *(empty)* | **Secret.** AES-256 key (base64 of 32 bytes) encrypting the Gmail refresh token at rest. Generate: `python -m app.gmail.crypto` |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | SQLAlchemy URL (relative to the working directory) |
 | `API_PREFIX` | `/api/v1` | Prefix of the REST routes |
@@ -403,7 +403,7 @@ and disk encryption.
   this scope could send mail if the code were changed or the token stolen. That is why this scope is requested
   late, the refresh token is encrypted, and you review and send every draft yourself from Gmail.
 - E-mail content is not sent to any AI model without a separate, revocable consent.
-- Disconnecting will revoke the token at Google and delete all Gmail data stored locally.
+- Disconnecting revokes the token at Google and deletes all Gmail data stored locally (implemented in J2).
 
 ### Google OAuth publishing status (to verify in the Google Cloud console)
 
@@ -427,6 +427,90 @@ applications: refresh token expiration" and the "OAuth App Verification Help Cen
 - The first connection is made from the browser **on the machine hosting the backend**, with the redirect URI
   `http://localhost:8000/api/v1/gmail/oauth/callback` (the form Google accepts for local use); a Tailscale address
   such as `http://100.x.y.z` is not accepted as a redirect URI.
+
+### Connecting Gmail (J2: OAuth only)
+
+J2 connects and disconnects **one** Gmail account. It reads no message, lists no thread, creates no draft, sends
+nothing and stores no access token. The only scope requested is the **restricted** scope
+`https://www.googleapis.com/auth/gmail.readonly`; the address is read with `users/me/profile` (no `openid`/`email`).
+
+| Endpoint | Protection | Purpose |
+|---|---|---|
+| `POST /api/v1/gmail/oauth/start` | API token | Returns `authorization_url` (a new call replaces the pending flow). `409 already_connected` if an account is connected, `503 gmail_disabled` if off. |
+| `GET /api/v1/gmail/oauth/callback` | **public**: loopback peer + single-use `state` + PKCE | Google's redirect target; answers a static HTML page. |
+| `GET /api/v1/gmail/status` | API token | Connection state, address, scopes, pending flow, last result, and the redirect URI in use. Never a token. |
+| `POST /api/v1/gmail/disconnect` | API token | Revokes at Google, then purges local Gmail data. |
+
+**Connect (option A: browser on the machine hosting the backend):**
+
+```bash
+# 1. in .env: GMAIL_ENABLED=true, API_ACCESS_TOKEN, GMAIL_TOKEN_ENCRYPTION_KEY, GMAIL_OAUTH_CLIENT_ID/SECRET
+uvicorn app.main:app            # ONE worker (the default)
+# 2. start the flow with your API token, on that machine:
+curl -s -X POST -H "Authorization: Bearer $API_ACCESS_TOKEN" http://localhost:8000/api/v1/gmail/oauth/start
+# 3. open "authorization_url" from the answer in the browser of the same machine, accept, wait for the page
+#    "Gmail is connected". Use http://localhost:8000, never 127.0.0.1 or a Tailscale address.
+# 4. check:
+curl -s -H "Authorization: Bearer $API_ACCESS_TOKEN" http://localhost:8000/api/v1/gmail/status
+```
+
+**Disconnect:** `curl -s -X POST -H "Authorization: Bearer $API_ACCESS_TOKEN" http://localhost:8000/api/v1/gmail/disconnect`.
+The grant is revoked first (the token travels in the POST body), then **the local purge is always attempted**,
+whatever Google answered. The answer has `revocation` (`revoked`, `already_invalid`, `failed`,
+`skipped_undecryptable`, `not_needed`), `local_data_purged`, `physically_reclaimed` (VACUUM) and `warnings`.
+`complete` is `true` only if the purge succeeded, the file was compacted **and** the Google grant is gone. If the
+revocation failed, remove the access by hand at https://myaccount.google.com/permissions. If the purge itself failed the
+status is `500` with `complete: false`: retry. Jobs and applications are never touched.
+
+**How the callback is protected** (it must be public: a browser redirect cannot carry the API token):
+1. the real TCP peer must be loopback (IPv4, IPv6, or IPv4-mapped). Any proxy header (`X-Forwarded-For`, `Forwarded`,
+   `X-Real-IP`, `Via`...) makes the request refused: forwarding headers are never proof of loopback, and a request
+   through `tailscale serve` or any reverse proxy is therefore refused in J2. The `Host` header must be the host of
+   the redirect URI (DNS-rebinding guard);
+2. `state` is 256 random bits, single use, held in memory for `GMAIL_OAUTH_FLOW_TTL_SECONDS` (default 10 min), compared in
+   constant time. It is consumed before any call to Google, even if Google then fails. A wrong state does **not**
+   cancel the pending flow;
+3. PKCE `S256`: the verifier never leaves the server and is sent only to Google's token endpoint.
+
+The page is static HTML (no script, no external resource, CSP `default-src 'none'`, `no-referrer`, `no-store`); it
+never echoes a parameter. The `code`/`state` query strings are removed from uvicorn's access log and from every
+application log (exact flow secrets are masked wherever they appear).
+
+**Scope check.** The token response's `scope` is compared **exactly** to `{gmail.readonly}`: an extra scope
+(`gmail.send`, `gmail.modify`, `gmail.compose`, `https://mail.google.com/`, `openid`...) or a missing one (box unticked)
+rejects the connection, revokes the grant and stores nothing. Per RFC 6749 section 5.1 the `scope` field may be
+**omitted when it equals the requested scope**: an absent field is therefore read as "exactly what was requested"
+(`gmail.readonly`); nothing else can have been granted in that case. A present field is never trusted beyond equality.
+
+**Account check.** The address comes from `users/me/profile`. `GMAIL_EXPECTED_EMAIL` (optional) refuses any other
+account; a stored account in `needs_reauth` can only be re-authorised with the same address.
+
+**Single worker is mandatory** (the pending flow lives in memory): with `GMAIL_ENABLED=true` the application refuses to
+start if `WEB_CONCURRENCY` is above 1, and a second process/worker cannot start because it cannot take the exclusive
+lock `data/gmail-oauth.lock`. If you pass `--workers N` the extra workers exit at startup with an explicit error.
+
+**Redirect URI coherence (three things must be identical):**
+`GMAIL_OAUTH_REDIRECT_URI` (default `http://localhost:8000/api/v1/gmail/oauth/callback`), the route the application
+actually mounts (`API_PREFIX` + `/gmail/oauth/callback`; startup fails if the path differs), and the "Authorized redirect
+URI" saved in Google Cloud Console. `GET /gmail/status` returns the value in use so you can compare.
+
+**Google Cloud Console (to do by hand; verify against Google's current documentation, I could not check it from here):**
+1. Create a project and enable the **Gmail API**.
+2. OAuth consent screen: user type **External** (a personal `@gmail.com` cannot use Internal); add the scope
+   `.../auth/gmail.readonly`; add your own address as a **test user**.
+3. Credentials > Create credentials > OAuth client ID > **Web application**; add the exact authorized redirect URI above
+   (`http` is accepted for `localhost`). No JavaScript origin is needed. Put the client id and secret in your private `.env`.
+4. Expect Google's "unverified app" screen (Advanced > continue) while the app is in Testing.
+
+**Restricted scope and refresh-token lifetime.** `gmail.readonly` is a Google **restricted** scope. While the OAuth
+consent screen is in **Testing** status, Google documents that refresh tokens issued for such scopes **may expire after
+7 days**: plan to reconnect about weekly (`start` is allowed again once the account is `needs_reauth`; detecting the
+expiry arrives with the synchronisation milestone). Do not assume that publishing a personal app exempts it from Google's
+verification: check the console's requirements.
+
+**Limits of J2.** The Android / Tailscale-HTTPS connection path is not implemented and must be studied separately (a
+proxied callback is refused by design). No mail is read or synchronised. A real IPv6-loopback server test is skipped on
+hosts without IPv6 (IPv6 peers are still covered at the ASGI level).
 
 ### Gmail data model and deletion (J1)
 

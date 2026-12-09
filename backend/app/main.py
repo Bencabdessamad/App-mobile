@@ -6,12 +6,13 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.deps import get_connector_registry, get_session_factory
+from app.api.deps import get_connector_registry, get_oauth_flow_store, get_session_factory
 from app.api.router import api_router
-from app.api.routes import health
+from app.api.routes import gmail_callback, health
 from app.core.config import get_settings
 from app.core.exceptions import ConflictError, InvalidRequestError, NotFoundError
 from app.core.log_redaction import install_log_redaction
+from app.gmail.single_worker import SingleWorkerGuard, check_worker_count
 from app.profile import ProfileError, ProfileNotFoundError
 from app.scheduler import start_scheduler, stop_scheduler
 from app.services.discovery_service import DiscoveryService
@@ -23,13 +24,20 @@ log = logging.getLogger(__name__)
 def _secret_values() -> list[str]:
     """Every configured secret, so that none can ever be written to a log verbatim."""
     s = get_settings()
-    return [v.get_secret_value() for v in (s.api_access_token, s.gmail_token_encryption_key, s.ai_api_key)
-            if v is not None]
+    secrets = [
+        v.get_secret_value()
+        for v in (s.api_access_token, s.gmail_token_encryption_key, s.gmail_oauth_client_secret, s.ai_api_key)
+        if v is not None
+    ]
+    return secrets + get_oauth_flow_store().secret_values()  # the live OAuth state and PKCE verifier too
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     install_log_redaction(_secret_values)
+    if settings.gmail_enabled:
+        check_worker_count()  # explicit startup failure: the OAuth flow lives in this process's memory
+        logging.getLogger("httpx").setLevel(logging.WARNING)  # no request line of the Google calls in the logs
     if settings.api_access_token is None:
         log.warning("API_ACCESS_TOKEN is not set: every private route answers 503 until it is configured")
 
@@ -37,12 +45,17 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         install_log_redaction(_secret_values)  # again: uvicorn configures its logging before the app starts
         service = DiscoveryService(get_session_factory(), get_connector_registry(), settings)
+        guard = SingleWorkerGuard() if get_settings().gmail_enabled else None
+        if guard is not None:
+            guard.acquire()  # raises SingleWorkerError if another worker/process already runs Gmail
         scheduler = start_scheduler(settings, service.run_scheduled)  # non-blocking
         app.state.scheduler = scheduler
         try:
             yield
         finally:
             stop_scheduler(scheduler)
+            if guard is not None:
+                guard.release()
 
     app = FastAPI(
         title=settings.app_name, version=settings.app_version, debug=settings.debug,
@@ -80,6 +93,8 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=status, content={"detail": str(exc)})
 
     app.include_router(health.router)
+    # The OAuth redirect target: public by necessity, guarded by loopback + single-use state + PKCE.
+    app.include_router(gmail_callback.router, prefix=settings.api_prefix)
     app.include_router(api_router, prefix=settings.api_prefix)
     return app
 

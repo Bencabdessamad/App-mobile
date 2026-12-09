@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.security import require_api_token
 
-from .routes import applications, discovery, jobs, profile, scoring
+from .routes import applications, discovery, gmail, jobs, profile, scoring
 
 # EVERY route registered on this router requires the personal API token. Public routes (/health) live elsewhere.
 api_router = APIRouter(dependencies=[Depends(require_api_token)])
@@ -11,3 +11,4 @@ api_router.include_router(applications.router)
 api_router.include_router(discovery.router)
 api_router.include_router(scoring.router)
 api_router.include_router(profile.router)
+api_router.include_router(gmail.router)

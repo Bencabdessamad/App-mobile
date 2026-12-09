@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -10,6 +11,11 @@ from app.gmail.crypto import InvalidKeyError, parse_key
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 MIN_API_TOKEN_LENGTH = 32
+# Path (relative to API_PREFIX) of the OAuth callback route. The redirect URI registered in Google Cloud Console
+# must be exactly <scheme>://<host>:<port><API_PREFIX><this>: it is checked against the mounted route at startup.
+GMAIL_OAUTH_CALLBACK_SUFFIX = "/gmail/oauth/callback"
+DEFAULT_GMAIL_REDIRECT_URI = "http://localhost:8000/api/v1" + GMAIL_OAUTH_CALLBACK_SUFFIX
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 
 
 class Settings(BaseSettings):
@@ -37,6 +43,15 @@ class Settings(BaseSettings):
     # AES-256 key (base64 of 32 random bytes) protecting the stored Gmail refresh token. Generate with:
     #   python -m app.gmail.crypto
     gmail_token_encryption_key: SecretStr | None = None
+    # --- Gmail OAuth (J2): Google Cloud "Web application" client; secrets only in the private .env ---
+    gmail_oauth_client_id: str | None = None
+    gmail_oauth_client_secret: SecretStr | None = None
+    # Must match, character for character, an "Authorized redirect URI" of the OAuth client in Google Cloud
+    # Console, and the callback route actually mounted by this app (checked when GMAIL_ENABLED=true).
+    gmail_oauth_redirect_uri: str = DEFAULT_GMAIL_REDIRECT_URI
+    # Optional: refuse (and revoke) any Google account other than this one.
+    gmail_expected_email: str | None = None
+    gmail_oauth_flow_ttl_seconds: int = Field(default=600, ge=60, le=900)
 
     # --- Outbound HTTP (all connectors) ---
     http_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
@@ -75,7 +90,10 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = False
     collection_interval_minutes: int = Field(default=360, ge=60)  # 4 runs/day
 
-    @field_validator("api_access_token", "gmail_token_encryption_key", mode="before")
+    @field_validator(
+        "api_access_token", "gmail_token_encryption_key", "gmail_oauth_client_secret",
+        "gmail_oauth_client_id", "gmail_expected_email", mode="before",
+    )
     @classmethod
     def _blank_secret_is_none(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
@@ -107,7 +125,37 @@ class Settings(BaseSettings):
             raise ValueError("GMAIL_ENABLED=true requires GMAIL_TOKEN_ENCRYPTION_KEY")
         if self.gmail_enabled and self.api_access_token is None:
             raise ValueError("GMAIL_ENABLED=true requires API_ACCESS_TOKEN (the API must be protected)")
+        if self.gmail_enabled and (self.gmail_oauth_client_id is None or self.gmail_oauth_client_secret is None):
+            raise ValueError("GMAIL_ENABLED=true requires GMAIL_OAUTH_CLIENT_ID and GMAIL_OAUTH_CLIENT_SECRET")
+        if self.gmail_enabled:
+            self._check_redirect_uri()
         return self
+
+    @property
+    def gmail_callback_path(self) -> str:
+        """Path of the OAuth callback route as mounted by the application."""
+        return self.api_prefix.rstrip("/") + GMAIL_OAUTH_CALLBACK_SUFFIX
+
+    def _check_redirect_uri(self) -> None:
+        uri = self.gmail_oauth_redirect_uri
+        parts = urlsplit(uri)
+        try:
+            _ = parts.port  # raises on an invalid port
+        except ValueError:
+            raise ValueError("GMAIL_OAUTH_REDIRECT_URI has an invalid port") from None
+        host = (parts.hostname or "").lower()
+        host_key = f"[{host}]" if ":" in host else host
+        if parts.scheme not in ("http", "https") or not host:
+            raise ValueError("GMAIL_OAUTH_REDIRECT_URI must be an absolute http(s) URL")
+        if parts.scheme == "http" and host_key not in _LOCAL_HOSTS:
+            raise ValueError("GMAIL_OAUTH_REDIRECT_URI may use http only for localhost, 127.0.0.1 or [::1]")
+        if parts.username or parts.password or parts.query or parts.fragment:
+            raise ValueError("GMAIL_OAUTH_REDIRECT_URI must not contain credentials, a query or a fragment")
+        if parts.path != self.gmail_callback_path:
+            raise ValueError(
+                "GMAIL_OAUTH_REDIRECT_URI path must be exactly the mounted callback route "
+                f"{self.gmail_callback_path} (API_PREFIX is {self.api_prefix})"
+            )
 
     @field_validator("ai_api_key", "ai_model", "ai_base_url", mode="before")
     @classmethod

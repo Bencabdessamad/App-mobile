@@ -9,15 +9,26 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.deps import get_ai_analyzer, get_connector_registry, get_session_factory
+from app.api.deps import (
+    get_ai_analyzer,
+    get_connector_registry,
+    get_google_oauth_client,
+    get_oauth_flow_store,
+    get_session_factory,
+)
 from app.connectors import ConnectorRegistry
 from app.connectors.remotive import RemotiveConnector
 from app.connectors.unavailable import IndeedConnector, LinkedInConnector
 from app.core.config import Settings, get_settings
 from app.core.database import create_db_engine, get_db
+from app.gmail import single_worker
+from app.gmail.crypto import generate_key
+from app.gmail.oauth import GoogleOAuthClient
 from app.main import app
 from app.models import Base
 from app.profile import Profile, load_profile_file
+
+from .fakes_google import CLIENT_ID, CLIENT_SECRET, FakeGoogle
 
 MASTER_CV = Path(__file__).resolve().parent.parent / "data" / "master_cv.json"
 TEST_API_TOKEN = "test-api-token-" + "a1b2c3d4" * 4  # fake, test-only
@@ -33,6 +44,16 @@ def _api_token(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_gmail_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """Fresh in-memory OAuth flow per test, and a throw-away single-worker lock file (never data/)."""
+    monkeypatch.setattr(single_worker, "LOCK_PATH", tmp_path / "gmail-oauth.lock")
+    monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
+    get_oauth_flow_store.cache_clear()
+    yield
+    get_oauth_flow_store.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -193,3 +214,48 @@ def job_payload(**overrides: object) -> dict[str, object]:
 def profile() -> "Profile":
     """The real, restored master CV (read-only)."""
     return load_profile_file(MASTER_CV)
+
+
+# ---- Gmail OAuth (J2): Google is always a MockTransport ---------------------------------------------
+@pytest.fixture()
+def gmail_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Environment of a fully configured Gmail connection (fake credentials)."""
+    values = {
+        "GMAIL_ENABLED": "true", "GMAIL_TOKEN_ENCRYPTION_KEY": generate_key(),
+        "GMAIL_OAUTH_CLIENT_ID": CLIENT_ID, "GMAIL_OAUTH_CLIENT_SECRET": CLIENT_SECRET,
+    }
+    for k, v in values.items():
+        monkeypatch.setenv(k, v)
+    get_settings.cache_clear()
+    return values
+
+
+@pytest.fixture()
+def google() -> Iterator[FakeGoogle]:
+    fake = FakeGoogle()
+    yield fake
+    assert fake.unexpected == [], f"unexpected Google requests: {fake.unexpected}"  # nothing but the 3 endpoints
+
+
+@pytest.fixture()
+def gmail_app(_app_overrides: None, gmail_env: dict[str, str], google: FakeGoogle) -> Iterator[None]:
+    app.dependency_overrides[get_google_oauth_client] = lambda: GoogleOAuthClient(
+        get_settings(), transport=httpx.MockTransport(google)
+    )
+    yield
+
+
+LOOPBACK = ("127.0.0.1", 50000)
+
+
+@pytest.fixture()
+def api(gmail_app: None) -> Iterator[TestClient]:
+    """Authenticated API client (the CLI/curl side of the connection flow)."""
+    # No `with`: the lifespan (and its single-worker lock) is not started; it has its own tests.
+    yield TestClient(app, base_url="http://localhost:8000", headers=AUTH_HEADERS, client=LOOPBACK)
+
+
+@pytest.fixture()
+def browser(gmail_app: None) -> Iterator[TestClient]:
+    """The browser of the backend host: loopback peer, Host localhost:8000, NO API token."""
+    yield TestClient(app, base_url="http://localhost:8000", client=LOOPBACK, follow_redirects=False)

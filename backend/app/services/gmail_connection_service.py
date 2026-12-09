@@ -1,0 +1,234 @@
+"""Gmail connection lifecycle (J2): start OAuth, finish it in the callback, report status, disconnect.
+
+Nothing here reads, lists, drafts or sends mail. Secrets handled in memory only: authorization code, access
+token (used once for ``users/me/profile`` and dropped), refresh token (encrypted before it touches the database).
+"""
+import logging
+from dataclasses import dataclass, field
+
+from fastapi.concurrency import run_in_threadpool
+from sqlalchemy import select
+from sqlalchemy.orm import Session, undefer
+
+from app.core.config import Settings
+from app.gmail.crypto import CryptoError, TokenCipher
+from app.gmail.oauth import (
+    SCOPE_READONLY,
+    GoogleOAuthClient,
+    OAuthError,
+    OAuthFlowStore,
+    PendingFlow,
+    RevocationOutcome,
+    TokenGrant,
+    build_authorization_url,
+    require_exact_scopes,
+)
+from app.models import GmailAccount, GmailAccountStatus
+from app.models.base import utcnow
+from app.services.gmail_data_service import PurgeReport, purge_gmail_data, reclaim_space
+
+logger = logging.getLogger(__name__)
+
+MANUAL_REVOCATION_HINT = "Remove the access manually at https://myaccount.google.com/permissions"
+
+
+class GmailDisabledError(Exception):
+    """GMAIL_ENABLED is false."""
+
+
+class AlreadyConnectedError(Exception):
+    """A Gmail account is already connected: disconnect it first (no implicit account replacement)."""
+
+
+@dataclass(frozen=True)
+class CallbackOutcome:
+    ok: bool
+    code: str  # "connected" or one of ``oauth.ERROR_CODES``
+
+
+@dataclass
+class DisconnectOutcome:
+    complete: bool
+    local_data_purged: bool
+    revocation: str
+    purged: PurgeReport | None = None
+    physically_reclaimed: bool = False
+    warnings: list[str] = field(default_factory=list)
+
+
+def _account(db: Session, *, with_token: bool = False) -> GmailAccount | None:
+    stmt = select(GmailAccount)
+    if with_token:
+        stmt = stmt.options(undefer(GmailAccount.refresh_token_encrypted))
+    return db.scalars(stmt).first()
+
+
+class GmailConnectionService:
+    def __init__(self, settings: Settings, store: OAuthFlowStore, google: GoogleOAuthClient) -> None:
+        self._s = settings
+        self._store = store
+        self._google = google
+
+    # ---------------------------------------------------------------------------------------------- start
+    def start(self, db: Session) -> PendingFlow:
+        if not self._s.gmail_enabled:
+            raise GmailDisabledError
+        account = _account(db)
+        if account is not None and account.status == GmailAccountStatus.CONNECTED.value:
+            raise AlreadyConnectedError
+        flow = self._store.start(
+            ttl_seconds=self._s.gmail_oauth_flow_ttl_seconds, redirect_uri=self._s.gmail_oauth_redirect_uri,
+        )
+        logger.info("gmail oauth: flow started")
+        return flow
+
+    def authorization_url(self, flow: PendingFlow) -> str:
+        return build_authorization_url(self._s, flow)
+
+    # ------------------------------------------------------------------------------------------- callback
+    async def complete_callback(
+        self, db: Session, *, state: str | None, code: str | None, error: str | None
+    ) -> CallbackOutcome:
+        if not self._s.gmail_enabled:
+            return CallbackOutcome(False, "invalid_state")
+        flow = self._store.consume(state)  # atomic, single use, BEFORE any network call
+        if flow is None:
+            # Not recorded as the "last result": an unauthenticated visitor must not overwrite it.
+            logger.warning("gmail oauth: callback refused (unknown, expired or reused state)")
+            return CallbackOutcome(False, "invalid_state")
+        try:
+            await self._finish(db, flow, code=code, error=error)
+        except OAuthError as exc:
+            self._store.record_result(False, exc.code)
+            logger.warning("gmail oauth: connection failed (%s)", exc.code)
+            return CallbackOutcome(False, exc.code)
+        except Exception as exc:  # noqa: BLE001 - never leak anything: only the exception class is logged
+            db.rollback()
+            self._store.record_result(False, "internal_error")
+            logger.error("gmail oauth: unexpected failure (%s)", type(exc).__name__)
+            return CallbackOutcome(False, "internal_error")
+        self._store.record_result(True, "connected")
+        logger.info("gmail oauth: connected")
+        return CallbackOutcome(True, "connected")
+
+    async def _finish(self, db: Session, flow: PendingFlow, *, code: str | None, error: str | None) -> None:
+        if error is not None:
+            raise OAuthError("access_denied" if error == "access_denied" else "google_error")
+        if not code:
+            raise OAuthError("invalid_request")
+        grant = await self._google.exchange_code(code, flow.code_verifier, flow.redirect_uri)
+        try:
+            await self._validate_and_store(db, grant)
+        except Exception:  # re-raised after the best-effort revocation
+            db.rollback()
+            # Nothing is kept: take the grant back at Google too (best effort, never raises).
+            await self._google.revoke(grant.refresh_token or grant.access_token)
+            raise
+
+    async def _validate_and_store(self, db: Session, grant: TokenGrant) -> None:
+        require_exact_scopes(grant, frozenset({SCOPE_READONLY}))
+        if not grant.refresh_token:
+            raise OAuthError("missing_refresh_token")
+        email = await self._google.fetch_profile_email(grant.access_token)  # the access token dies here
+        expected = (self._s.gmail_expected_email or "").strip().lower()
+        if expected and email != expected:
+            raise OAuthError("account_mismatch")
+        existing = _account(db)
+        if existing is not None:
+            if existing.status == GmailAccountStatus.CONNECTED.value:
+                raise OAuthError("already_connected")
+            if existing.google_email.lower() != email:
+                raise OAuthError("account_mismatch")  # a different account needs an explicit disconnect first
+        try:
+            assert self._s.gmail_token_encryption_key is not None
+            cipher = TokenCipher.from_encoded_key(self._s.gmail_token_encryption_key.get_secret_value())
+            envelope = cipher.encrypt(grant.refresh_token)
+            now = utcnow()
+            scopes = sorted(grant.scopes)
+            if existing is None:
+                db.add(GmailAccount(
+                    google_email=email, status=GmailAccountStatus.CONNECTED.value,
+                    refresh_token_encrypted=envelope, granted_scopes=scopes,
+                    connected_at=now, token_updated_at=now,
+                ))
+            else:  # re-authorisation of the same account
+                existing.status = GmailAccountStatus.CONNECTED.value
+                existing.refresh_token_encrypted = envelope
+                existing.granted_scopes = scopes
+                existing.token_updated_at = now
+                existing.last_error_code = None
+                existing.last_error_at = None
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 - any storage failure becomes the fixed code storage_error
+            logger.error("gmail oauth: storing the connection failed (%s)", type(exc).__name__)
+            raise OAuthError("storage_error") from None
+
+    # --------------------------------------------------------------------------------------------- status
+    def status(self, db: Session) -> dict[str, object]:
+        account = _account(db)
+        active, expires_at = self._store.pending()
+        last = self._store.last_result
+        s = self._s
+        return {
+            "enabled": s.gmail_enabled,
+            "configured": bool(
+                s.gmail_enabled and s.gmail_oauth_client_id and s.gmail_oauth_client_secret
+                and s.gmail_token_encryption_key
+            ),
+            "state": "disconnected" if account is None else account.status,
+            "google_email": None if account is None else account.google_email,
+            "granted_scopes": [] if account is None else list(account.granted_scopes),
+            "connected_at": None if account is None else account.connected_at,
+            "token_updated_at": None if account is None else account.token_updated_at,
+            "last_error_code": None if account is None else account.last_error_code,
+            "pending_flow": {"active": active, "expires_at": expires_at},
+            "last_oauth_result": None if last is None else {"ok": last.ok, "code": last.code, "at": last.at},
+            "redirect_uri": s.gmail_oauth_redirect_uri,
+        }
+
+    # ----------------------------------------------------------------------------------------- disconnect
+    async def disconnect(self, db: Session) -> DisconnectOutcome:
+        """Revoke at Google, then ALWAYS try the local purge, whatever the revocation returned.
+
+        The revocation goes first on purpose: once the local row is gone the token is gone too, and a grant
+        left active at Google could then only be removed by hand.
+        """
+        self._store.clear()
+        revocation: str = "not_needed"
+        account = _account(db, with_token=True)
+        if account is not None:
+            token: str | None = None
+            try:
+                assert self._s.gmail_token_encryption_key is not None
+                cipher = TokenCipher.from_encoded_key(self._s.gmail_token_encryption_key.get_secret_value())
+                token = cipher.decrypt(account.refresh_token_encrypted)
+            except (CryptoError, AssertionError, ValueError):
+                revocation = "skipped_undecryptable"
+            if token is not None:
+                outcome: RevocationOutcome = await self._google.revoke(token)
+                revocation = outcome
+                del token
+
+        out = DisconnectOutcome(complete=False, local_data_purged=False, revocation=revocation)
+        try:
+            out.purged = purge_gmail_data(db)
+            out.local_data_purged = True
+        except Exception as exc:  # noqa: BLE001 - reported as an incomplete disconnection, never raised
+            logger.error("gmail disconnect: local purge FAILED (%s)", type(exc).__name__)
+            out.warnings.append("The local Gmail data could NOT be deleted: the disconnection is not complete. "
+                                "Retry the disconnection.")
+        if out.local_data_purged:
+            report = await run_in_threadpool(reclaim_space, db.get_bind())  # type: ignore[arg-type]
+            out.physically_reclaimed = report.vacuumed
+            if not report.vacuumed:
+                out.warnings.append("The rows were deleted but the database file could not be compacted "
+                                    "(VACUUM failed): deleted text may remain in free pages until it succeeds.")
+        if revocation in ("failed", "skipped_undecryptable"):
+            out.warnings.append(f"Google could not be told to revoke the access. {MANUAL_REVOCATION_HINT}")
+        out.complete = (
+            out.local_data_purged and out.physically_reclaimed
+            and revocation in ("revoked", "already_invalid", "not_needed")
+        )
+        logger.info("gmail disconnect: purged=%s revocation=%s complete=%s",
+                    out.local_data_purged, revocation, out.complete)
+        return out

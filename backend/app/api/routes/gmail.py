@@ -1,0 +1,68 @@
+"""Gmail connection endpoints that REQUIRE the personal API token (mounted on the protected ``api_router``).
+
+The OAuth callback is NOT here: it is the only other public route and lives in ``gmail_callback``.
+"""
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+
+from app.api.deps import DbSession, get_gmail_service
+from app.schemas.gmail import (
+    DisconnectResponse,
+    GmailStatus,
+    PurgedCounts,
+    StartRequest,
+    StartResponse,
+)
+from app.services.gmail_connection_service import (
+    AlreadyConnectedError,
+    GmailConnectionService,
+    GmailDisabledError,
+)
+
+router = APIRouter(prefix="/gmail", tags=["gmail"])
+Service = Annotated[GmailConnectionService, Depends(get_gmail_service)]
+
+
+@router.post("/oauth/start", response_model=StartResponse)
+def start_oauth(db: DbSession, service: Service, body: StartRequest | None = None) -> StartResponse:
+    """Start (or restart: a pending flow is replaced) the Google consent flow.
+
+    Open the returned ``authorization_url`` in the browser of the machine hosting the backend.
+    """
+    try:
+        flow = service.start(db)
+    except GmailDisabledError:
+        raise HTTPException(status_code=503, detail="gmail_disabled") from None
+    except AlreadyConnectedError:
+        raise HTTPException(status_code=409, detail="already_connected") from None
+    return StartResponse(
+        authorization_url=service.authorization_url(flow), expires_at=flow.expires_at,
+        redirect_uri=flow.redirect_uri,
+    )
+
+
+@router.get("/status", response_model=GmailStatus)
+def gmail_status(db: DbSession, service: Service) -> GmailStatus:
+    return GmailStatus.model_validate(service.status(db))
+
+
+@router.post("/disconnect", response_model=DisconnectResponse)
+async def disconnect(db: DbSession, service: Service) -> JSONResponse:
+    """Revoke the Google grant and delete every local Gmail row. Jobs and applications are kept.
+
+    200 when the local purge succeeded (check ``complete`` and ``warnings`` for the Google side),
+    500 when the local purge itself failed (``complete`` is then false).
+    """
+    outcome = await service.disconnect(db)
+    body = DisconnectResponse(
+        complete=outcome.complete, local_data_purged=outcome.local_data_purged,
+        revocation=outcome.revocation,  # type: ignore[arg-type]
+        purged=None if outcome.purged is None else PurgedCounts(
+            gmail_accounts=outcome.purged.gmail_accounts, gmail_sync_runs=outcome.purged.gmail_sync_runs,
+            emails=outcome.purged.emails, email_drafts=outcome.purged.email_drafts,
+        ),
+        physically_reclaimed=outcome.physically_reclaimed, warnings=outcome.warnings,
+    )
+    return JSONResponse(status_code=200 if outcome.local_data_purged else 500, content=body.model_dump(mode="json"))

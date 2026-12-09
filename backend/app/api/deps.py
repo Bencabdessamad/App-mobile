@@ -9,8 +9,10 @@ from app.ai import AIAnalyzer, build_analyzer
 from app.connectors import ConnectorRegistry, build_registry
 from app.core.config import get_settings
 from app.core.database import SessionLocal, get_db
+from app.gmail.oauth import GoogleOAuthClient, OAuthFlowStore
 from app.profile import Profile, get_profile
 from app.services.discovery_service import DiscoveryService, SessionFactory
+from app.services.gmail_connection_service import GmailConnectionService
 from app.services.scoring_service import ScoringService
 
 DbSession = Annotated[Session, Depends(get_db)]
@@ -53,3 +55,20 @@ def get_scoring_service(
     load_profile: Annotated[Callable[[], Profile], Depends(get_profile_loader)],
 ) -> ScoringService:
     return ScoringService(factory, get_settings(), load_profile, analyzer)
+
+
+@lru_cache
+def get_oauth_flow_store() -> OAuthFlowStore:
+    """The single in-memory pending OAuth flow (one worker only, enforced at startup)."""
+    return OAuthFlowStore()
+
+
+def get_google_oauth_client() -> GoogleOAuthClient:
+    return GoogleOAuthClient(get_settings())
+
+
+def get_gmail_service(
+    store: Annotated[OAuthFlowStore, Depends(get_oauth_flow_store)],
+    google: Annotated[GoogleOAuthClient, Depends(get_google_oauth_client)],
+) -> GmailConnectionService:
+    return GmailConnectionService(get_settings(), store, google)

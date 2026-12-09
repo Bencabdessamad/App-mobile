@@ -25,3 +25,4 @@ htmlcov/
 
 # Generated output
 output/
+data/*.lock
