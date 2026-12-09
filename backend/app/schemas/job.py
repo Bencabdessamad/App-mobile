@@ -1,12 +1,11 @@
 import uuid
-from datetime import datetime
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
 from app.models.enums import EmploymentType, JobStatus
 
-from .common import reject_null_fields
+from .common import UTCDatetime, blank_to_none, reject_null_fields
 
 
 def _strip_required(value: str) -> str:
@@ -22,7 +21,7 @@ class JobCreate(BaseModel):
     location: str | None = Field(default=None, max_length=255)
     description: str | None = None
     source: str = Field(default="manual", min_length=1, max_length=50)
-    source_url: HttpUrl
+    source_url: HttpUrl | None = None
     employment_type: EmploymentType | None = None
     salary: str | None = Field(default=None, max_length=100)
     score: int | None = Field(default=None, ge=0, le=100)
@@ -31,6 +30,7 @@ class JobCreate(BaseModel):
     is_favorite: bool = False
 
     _strip = field_validator("title", "company", "source")(_strip_required)
+    _blank_url = field_validator("source_url", mode="before")(blank_to_none)
 
 
 class JobUpdate(BaseModel):
@@ -41,7 +41,7 @@ class JobUpdate(BaseModel):
     location: str | None = Field(default=None, max_length=255)
     description: str | None = None
     source: str | None = Field(default=None, min_length=1, max_length=50)
-    source_url: HttpUrl | None = None
+    source_url: HttpUrl | None = None  # explicit null clears the URL
     employment_type: EmploymentType | None = None
     salary: str | None = Field(default=None, max_length=100)
     score: int | None = Field(default=None, ge=0, le=100)
@@ -49,9 +49,11 @@ class JobUpdate(BaseModel):
     status: JobStatus | None = None
     is_favorite: bool | None = None
 
+    _blank_url = field_validator("source_url", mode="before")(blank_to_none)
+
     @model_validator(mode="after")
     def _no_nulls(self) -> Self:
-        reject_null_fields(self, ("title", "company", "source", "source_url", "status", "is_favorite"))
+        reject_null_fields(self, ("title", "company", "source", "status", "is_favorite"))
         for name in ("title", "company", "source"):
             value = getattr(self, name)
             if value is not None:
@@ -68,12 +70,12 @@ class JobRead(BaseModel):
     location: str | None
     description: str | None
     source: str
-    source_url: str
+    source_url: str | None
     employment_type: EmploymentType | None
     salary: str | None
     score: int | None
     score_reason: str | None
     status: JobStatus
     is_favorite: bool
-    created_at: datetime
-    updated_at: datetime
+    created_at: UTCDatetime
+    updated_at: UTCDatetime

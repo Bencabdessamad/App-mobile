@@ -1,12 +1,13 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text, Uuid
+from sqlalchemy import CheckConstraint, ForeignKey, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, CreatedAtMixin, UUIDPrimaryKey, values_in
 from .enums import ApplicationStatus
 from .job import Job
+from .types import UTCDateTime
 
 
 class Application(UUIDPrimaryKey, CreatedAtMixin, Base):
@@ -22,6 +23,6 @@ class Application(UUIDPrimaryKey, CreatedAtMixin, Base):
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=ApplicationStatus.DRAFT.value, index=True
     )
-    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    applied_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
     job: Mapped[Job] = relationship(back_populates="applications")

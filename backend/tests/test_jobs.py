@@ -50,6 +50,33 @@ def test_duplicate_url_conflict(client: TestClient) -> None:
     assert r.status_code == 409
 
 
+def test_create_multiple_jobs_without_url(client: TestClient) -> None:
+    for title in ("Manual A", "Manual B", "Manual C"):
+        r = client.post(URL, json={"title": title, "company": "Acme"})
+        assert r.status_code == 201, r.text
+        assert r.json()["source_url"] is None
+    # explicit null and blank string behave the same as omission
+    assert client.post(URL, json={"title": "D", "company": "A", "source_url": None}).status_code == 201
+    assert client.post(URL, json={"title": "E", "company": "A", "source_url": "  "}).status_code == 201
+    assert len(client.get(URL).json()) == 5
+
+
+def test_url_less_jobs_do_not_block_real_urls(client: TestClient) -> None:
+    client.post(URL, json={"title": "A", "company": "A"})
+    make(client, 1)
+    assert client.post(URL, json=job_payload()).status_code == 409  # duplicate real URL still rejected
+
+
+def test_patch_can_set_and_clear_url(client: TestClient) -> None:
+    jid = client.post(URL, json={"title": "A", "company": "A"}).json()["id"]
+    r = client.patch(f"{URL}/{jid}", json={"source_url": "https://example.com/new"})
+    assert r.status_code == 200 and r.json()["source_url"] == "https://example.com/new"
+    r = client.patch(f"{URL}/{jid}", json={"source_url": None})
+    assert r.status_code == 200 and r.json()["source_url"] is None
+    # clearing the URL frees it for another job
+    assert client.post(URL, json=job_payload(source_url="https://example.com/new")).status_code == 201
+
+
 def test_patch_duplicate_url_conflict(client: TestClient) -> None:
     make(client, 1)
     other = make(client, 2)

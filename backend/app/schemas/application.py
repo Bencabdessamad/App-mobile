@@ -1,12 +1,11 @@
 import uuid
-from datetime import datetime
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.enums import ApplicationStatus
 
-from .common import reject_null_fields
+from .common import UTCDatetime, reject_null_fields
 
 
 def _check_pdf_path(value: str | None) -> str | None:
@@ -23,7 +22,7 @@ class ApplicationCreate(BaseModel):
     linkedin_message: str | None = None
     cover_letter: str | None = None
     status: ApplicationStatus = ApplicationStatus.DRAFT
-    applied_at: datetime | None = None
+    applied_at: UTCDatetime | None = None
 
     _pdf = field_validator("cv_pdf_path")(_check_pdf_path)
 
@@ -33,7 +32,7 @@ class ApplicationUpdate(BaseModel):
     linkedin_message: str | None = None
     cover_letter: str | None = None
     status: ApplicationStatus | None = None
-    applied_at: datetime | None = None
+    applied_at: UTCDatetime | None = None
 
     _pdf = field_validator("cv_pdf_path")(_check_pdf_path)
 
@@ -52,5 +51,5 @@ class ApplicationRead(BaseModel):
     linkedin_message: str | None
     cover_letter: str | None
     status: ApplicationStatus
-    applied_at: datetime | None
-    created_at: datetime
+    applied_at: UTCDatetime | None
+    created_at: UTCDatetime

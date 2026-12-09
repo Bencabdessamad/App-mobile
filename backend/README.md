@@ -13,7 +13,7 @@ backend/
     api/routes/    health, jobs, applications
     services/      business logic (no HTTP concerns)
     main.py        app factory
-  alembic/         migrations (0001 = initial schema)
+  alembic/         migrations (0001 initial schema, 0002 nullable job source_url)
   tests/           pytest suite (isolated in-memory SQLite)
   data/            SQLite file location (git-ignored)
 ```
@@ -72,7 +72,7 @@ Allowed values:
 - Application `status`: `draft, ready, applied, interview, offer, rejected, withdrawn`
 - Email `status` (model only for now): `unread, read, processed, archived`
 
-Notes: `score` must be 0-100; `source_url` must be an http(s) URL and is unique; `cv_pdf_path` must end in `.pdf` and contain no `..`. When an application's status becomes `applied` and `applied_at` is empty, it is set to the current UTC time. Errors: 404 not found, 409 duplicate URL, 422 validation.
+Notes: `score` must be 0-100; `source_url` is optional (manual jobs), must be an http(s) URL when provided, and is unique when provided (any number of jobs may have no URL; `null` or a blank string clears it); `cv_pdf_path` must end in `.pdf` and contain no `..`. When an application's status becomes `applied` and `applied_at` is empty, it is set to the current UTC time. Datetimes are always UTC: input must carry a timezone (naive values are rejected with 422) and is normalised to UTC; output is ISO 8601 with a UTC designator (e.g. `2026-01-01T10:00:00Z`). The `UTCDateTime` column type (`app/models/types.py`) keeps this guarantee on SQLite, which does not store timezones. Errors: 404 not found, 409 duplicate URL, 422 validation.
 
 ## Migrations
 

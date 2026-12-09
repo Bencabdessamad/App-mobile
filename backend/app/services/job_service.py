@@ -24,8 +24,8 @@ def _url_exists(db: Session, url: str, exclude_id: uuid.UUID | None = None) -> b
 
 def create_job(db: Session, data: JobCreate) -> Job:
     payload = dump_for_db(data)
-    payload["source_url"] = str(data.source_url)
-    if _url_exists(db, payload["source_url"]):
+    payload["source_url"] = str(data.source_url) if data.source_url is not None else None
+    if payload["source_url"] is not None and _url_exists(db, payload["source_url"]):
         raise ConflictError("A job with this source_url already exists")
     job = Job(**payload)
     db.add(job)
@@ -81,8 +81,10 @@ def update_job(db: Session, job_id: uuid.UUID, data: JobUpdate) -> Job:
     job = get_job(db, job_id)
     changes = dump_for_db(data, exclude_unset=True)
     if "source_url" in changes:
-        changes["source_url"] = str(data.source_url)
-        if _url_exists(db, changes["source_url"], exclude_id=job.id):
+        changes["source_url"] = str(data.source_url) if data.source_url is not None else None
+        if changes["source_url"] is not None and _url_exists(
+            db, changes["source_url"], exclude_id=job.id
+        ):
             raise ConflictError("A job with this source_url already exists")
     for key, value in changes.items():
         setattr(job, key, value)

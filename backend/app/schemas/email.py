@@ -1,12 +1,11 @@
 import uuid
-from datetime import datetime
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models.enums import EmailStatus
 
-from .common import reject_null_fields
+from .common import UTCDatetime, reject_null_fields
 
 
 class EmailCreate(BaseModel):
@@ -15,7 +14,7 @@ class EmailCreate(BaseModel):
     sender: str = Field(min_length=1, max_length=320)
     subject: str = Field(default="", max_length=998)
     body_preview: str | None = None
-    received_at: datetime
+    received_at: UTCDatetime
     status: EmailStatus = EmailStatus.UNREAD
 
 
@@ -40,6 +39,6 @@ class EmailRead(BaseModel):
     sender: str
     subject: str
     body_preview: str | None
-    received_at: datetime
+    received_at: UTCDatetime
     status: EmailStatus
-    created_at: datetime
+    created_at: UTCDatetime

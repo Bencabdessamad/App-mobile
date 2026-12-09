@@ -2,11 +2,12 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, CreatedAtMixin, UUIDPrimaryKey, utcnow, values_in
 from .enums import EmploymentType, JobStatus
+from .types import UTCDateTime
 
 if TYPE_CHECKING:
     from .application import Application
@@ -28,7 +29,8 @@ class Job(UUIDPrimaryKey, CreatedAtMixin, Base):
     location: Mapped[str | None] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(Text)
     source: Mapped[str] = mapped_column(String(50), nullable=False, index=True, default="manual")
-    source_url: Mapped[str] = mapped_column(String(2048), nullable=False, unique=True)
+    # Optional (manual jobs); unique when provided (NULLs never collide).
+    source_url: Mapped[str | None] = mapped_column(String(2048), unique=True)
     employment_type: Mapped[str | None] = mapped_column(String(20))
     salary: Mapped[str | None] = mapped_column(String(100))
     score: Mapped[int | None] = mapped_column(Integer, index=True)
@@ -38,7 +40,7 @@ class Job(UUIDPrimaryKey, CreatedAtMixin, Base):
     )
     is_favorite: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+        UTCDateTime(), default=utcnow, onupdate=utcnow, nullable=False
     )
 
     applications: Mapped[list["Application"]] = relationship(
