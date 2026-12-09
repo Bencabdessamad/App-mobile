@@ -70,11 +70,13 @@ class JobRead(BaseModel):
     location: str | None
     description: str | None
     source: str
+    external_id: str | None
     source_url: str | None
     employment_type: EmploymentType | None
     salary: str | None
     score: int | None
     score_reason: str | None
+    published_at: UTCDatetime | None
     status: JobStatus
     is_favorite: bool
     created_at: UTCDatetime

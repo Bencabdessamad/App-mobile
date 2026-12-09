@@ -1,14 +1,113 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.api.deps import get_connector_registry, get_session_factory
+from app.connectors import ConnectorRegistry
+from app.connectors.remotive import RemotiveConnector
+from app.connectors.unavailable import IndeedConnector, LinkedInConnector
+from app.core.config import Settings
 from app.core.database import create_db_engine, get_db
 from app.main import app
 from app.models import Base
+
+
+@pytest.fixture(autouse=True)
+def _no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Safety net: any request that is not served by a MockTransport fails the test."""
+
+    async def _blocked(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("Real network access attempted in a test")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _blocked)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _blocked)
+
+
+def make_settings(**overrides: Any) -> Settings:
+    base: dict[str, Any] = {
+        "remotive_min_request_interval_seconds": 0,
+        "http_backoff_base_seconds": 1,
+        "http_backoff_max_seconds": 10,
+        "http_max_retries": 2,
+        "scheduler_enabled": False,
+        "database_url": "sqlite://",
+    }
+    base.update(overrides)
+    return Settings(_env_file=None, **base)
+
+
+class FakeRemotive:
+    """Scriptable stand-in for the Remotive HTTP API (served through httpx.MockTransport)."""
+
+    def __init__(self) -> None:
+        self.payload: Any = {"job-count": 0, "jobs": []}
+        self.status_code = 200
+        self.raw_body: bytes | None = None
+        self.exception: Exception | None = None
+        self.script: list[Callable[[httpx.Request], httpx.Response]] = []
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.script:
+            return self.script.pop(0)(request)
+        if self.exception is not None:
+            raise self.exception
+        if self.raw_body is not None:
+            return httpx.Response(self.status_code, content=self.raw_body)
+        return httpx.Response(self.status_code, json=self.payload)
+
+
+def remotive_record(n: int = 1, **overrides: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "id": n,
+        "url": f"https://remotive.com/remote-jobs/software-dev/job-{n}",
+        "title": f"Python Developer {n}",
+        "company_name": "Acme",
+        "company_logo": "https://remotive.com/job/1/logo",
+        "category": "Software Development",
+        "job_type": "full_time",
+        "publication_date": "2026-03-01T10:23:26",
+        "candidate_required_location": "Worldwide",
+        "salary": "$40,000 - $50,000",
+        "description": "<p>Build <b>APIs</b> &amp; services</p>",
+    }
+    record.update(overrides)
+    return record
+
+
+@pytest.fixture()
+def remotive() -> FakeRemotive:
+    return FakeRemotive()
+
+
+@pytest.fixture()
+def sleeps() -> list[float]:
+    return []
+
+
+@pytest.fixture()
+def registry(remotive: FakeRemotive, sleeps: list[float]) -> ConnectorRegistry:
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    connector = RemotiveConnector(
+        make_settings(), transport=httpx.MockTransport(remotive), sleep=fake_sleep
+    )
+    return ConnectorRegistry([connector, LinkedInConnector(), IndeedConnector()])
+
+
+@pytest.fixture()
+def session_factory(engine: Engine) -> Callable[[], Session]:
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
 
 
 @pytest.fixture()
@@ -29,8 +128,10 @@ def db(engine: Engine) -> Iterator[Session]:
 
 
 @pytest.fixture()
-def client(engine: Engine) -> Iterator[TestClient]:
-    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+def client(
+    engine: Engine, registry: ConnectorRegistry, session_factory: Callable[[], Session]
+) -> Iterator[TestClient]:
+    factory = session_factory
 
     def override_get_db() -> Iterator[Session]:
         session = factory()
@@ -40,6 +141,8 @@ def client(engine: Engine) -> Iterator[TestClient]:
             session.close()
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_session_factory] = lambda: factory
+    app.dependency_overrides[get_connector_registry] = lambda: registry
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

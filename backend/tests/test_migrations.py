@@ -24,14 +24,16 @@ def alembic_cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
 
 def _insert_job(db: Path, jid: str, url: str | None) -> None:
     con = sqlite3.connect(db)
-    con.execute(
-        "INSERT INTO jobs (id, title, company, source, source_url, status, is_favorite,"
-        " created_at, updated_at) VALUES (?, 't', 'c', 'manual', ?, 'new', 0,"
-        " '2026-01-01 10:00:00.000000', '2026-01-01 10:00:00.000000')",
-        (jid, url),
-    )
-    con.commit()
-    con.close()
+    try:
+        con.execute(
+            "INSERT INTO jobs (id, title, company, source, source_url, status, is_favorite,"
+            " created_at, updated_at) VALUES (?, 't', 'c', 'manual', ?, 'new', 0,"
+            " '2026-01-01 10:00:00.000000', '2026-01-01 10:00:00.000000')",
+            (jid, url),
+        )
+        con.commit()
+    finally:
+        con.close()
 
 
 def test_fresh_upgrade_allows_null_urls_but_unique_urls(alembic_cfg: Config) -> None:
@@ -56,3 +58,46 @@ def test_upgrade_from_0001_keeps_data_and_downgrade_is_safe(alembic_cfg: Config)
     con.close()
     assert "https://example.com/old" in urls
     assert any(u.startswith("manual:") for u in urls)
+
+
+def _insert_provider_job(db: Path, jid: str, source: str, external_id: str | None) -> None:
+    con = sqlite3.connect(db)
+    try:  # always close, even when the INSERT violates a constraint
+        con.execute(
+            "INSERT INTO jobs (id, title, company, source, external_id, status, is_favorite,"
+            " created_at, updated_at) VALUES (?, 't', 'c', ?, ?, 'new', 0,"
+            " '2026-01-01 10:00:00.000000', '2026-01-01 10:00:00.000000')",
+            (jid, source, external_id),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def test_0003_adds_provider_identity_and_collection_runs(alembic_cfg: Config) -> None:
+    command.upgrade(alembic_cfg, "0002")
+    db: Path = alembic_cfg.attributes["db_path"]
+    _insert_job(db, "a" * 32, None)  # pre-existing row (schema 0002) survives
+    command.upgrade(alembic_cfg, "head")
+
+    _insert_provider_job(db, "b" * 32, "manual", None)  # NULL external_id never collides
+    _insert_provider_job(db, "c" * 32, "remotive", "1")
+    _insert_provider_job(db, "d" * 32, "other", "1")  # same id, different provider: fine
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert_provider_job(db, "e" * 32, "remotive", "1")
+
+    con = sqlite3.connect(db)
+    assert con.execute("SELECT count(*) FROM jobs").fetchone()[0] == 4
+    cols = {r[1] for r in con.execute("PRAGMA table_info(collection_runs)")}
+    assert {"source", "status", "started_at", "finished_at", "jobs_found", "jobs_created",
+            "jobs_updated", "jobs_skipped", "error_message"} <= cols
+    with pytest.raises(sqlite3.IntegrityError):
+        con.execute("INSERT INTO collection_runs (id, source, status, jobs_found, jobs_created,"
+                    " jobs_updated, jobs_skipped, created_at) VALUES ('x','s','bogus',0,0,0,0,'2026-01-01')")
+    con.close()
+
+    command.downgrade(alembic_cfg, "0002")
+    con = sqlite3.connect(db)
+    assert con.execute("SELECT count(*) FROM jobs").fetchone()[0] == 4
+    assert not {r[1] for r in con.execute("PRAGMA table_info(jobs)")} & {"external_id", "published_at"}
+    con.close()

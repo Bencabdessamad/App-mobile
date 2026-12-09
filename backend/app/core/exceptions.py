@@ -5,3 +5,7 @@ class NotFoundError(Exception):
 
 class ConflictError(Exception):
     pass
+
+
+class InvalidRequestError(Exception):
+    """The request is well-formed but cannot be honoured (e.g. unknown source)."""

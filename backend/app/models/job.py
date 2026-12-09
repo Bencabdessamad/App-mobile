@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, CreatedAtMixin, UUIDPrimaryKey, utcnow, values_in
@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 class Job(UUIDPrimaryKey, CreatedAtMixin, Base):
     __tablename__ = "jobs"
     __table_args__ = (
+        # Provider identity; NULL external_id (manual jobs) never collides.
+        UniqueConstraint("source", "external_id", name="uq_jobs_source_external_id"),
         CheckConstraint("score IS NULL OR (score >= 0 AND score <= 100)", name="score_range"),
         CheckConstraint(values_in("status", JobStatus), name="status_valid"),
         CheckConstraint(
@@ -30,11 +32,13 @@ class Job(UUIDPrimaryKey, CreatedAtMixin, Base):
     description: Mapped[str | None] = mapped_column(Text)
     source: Mapped[str] = mapped_column(String(50), nullable=False, index=True, default="manual")
     # Optional (manual jobs); unique when provided (NULLs never collide).
+    external_id: Mapped[str | None] = mapped_column(String(255))
     source_url: Mapped[str | None] = mapped_column(String(2048), unique=True)
     employment_type: Mapped[str | None] = mapped_column(String(20))
     salary: Mapped[str | None] = mapped_column(String(100))
     score: Mapped[int | None] = mapped_column(Integer, index=True)
     score_reason: Mapped[str | None] = mapped_column(Text)
+    published_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=JobStatus.NEW.value, index=True
     )
