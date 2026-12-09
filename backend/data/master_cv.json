@@ -1,0 +1,92 @@
+{
+  "_meta": {
+    "version": "1.0",
+    "language": "fr",
+    "notes": "Source unique pour l'adaptation dynamique des CV. Les champs marqués TODO sont à compléter ; 'tags' et 'priority' servent à sélectionner/ordonner le contenu selon l'offre."
+  },
+  "profile": {
+    "full_name": "Abdessamad Bencheraik",
+    "title": "Ingénieur Logiciel",
+    "location": "Rabat, Maroc",
+    "email": "TODO",
+    "phone": "TODO",
+    "links": { "linkedin": "TODO", "github": "TODO" },
+    "summary_variants": {
+      "default": "Ingénieur logiciel basé à Rabat, spécialisé en automatisation de processus (Appian BPM), intégration d'API et de systèmes SAP, sécurité d'identité (Microsoft Entra ID), développement Java 21/Spring Boot et Python/FastAPI, avec une approche d'IA appliquée.",
+      "bpm": "TODO : variante orientée Appian BPM / workflows",
+      "integration": "TODO : variante orientée intégration API / SAP Gateway",
+      "backend": "TODO : variante orientée Java/Spring Boot et Python/FastAPI",
+      "ai": "TODO : variante orientée IA appliquée"
+    }
+  },
+  "skills": [
+    {
+      "category": "BPM & Low-code",
+      "items": [
+        { "name": "Appian BPM", "level": "TODO", "tags": ["bpm", "low-code", "workflow"] }
+      ]
+    },
+    {
+      "category": "Intégration",
+      "items": [
+        { "name": "Intégration API (REST)", "level": "TODO", "tags": ["api", "integration"] },
+        { "name": "SAP Gateway", "level": "TODO", "tags": ["sap", "integration"] }
+      ]
+    },
+    {
+      "category": "Identité & Sécurité",
+      "items": [
+        { "name": "Microsoft Entra ID", "level": "TODO", "tags": ["iam", "security", "azure"] }
+      ]
+    },
+    {
+      "category": "Backend",
+      "items": [
+        { "name": "Java 21", "level": "TODO", "tags": ["java", "backend"] },
+        { "name": "Spring Boot", "level": "TODO", "tags": ["java", "spring", "backend"] },
+        { "name": "Python", "level": "TODO", "tags": ["python", "backend"] },
+        { "name": "FastAPI", "level": "TODO", "tags": ["python", "api", "backend"] }
+      ]
+    },
+    {
+      "category": "IA",
+      "items": [
+        { "name": "IA appliquée", "level": "TODO", "tags": ["ai", "llm"] }
+      ]
+    }
+  ],
+  "experiences": [
+    {
+      "id": "exp-001",
+      "company": "TODO",
+      "role": "TODO",
+      "location": "TODO",
+      "start_date": "TODO (YYYY-MM)",
+      "end_date": "TODO (YYYY-MM ou null si en cours)",
+      "tags": ["bpm", "integration"],
+      "priority": 1,
+      "achievements": [
+        {
+          "text": "TODO : réalisation mesurable (verbe d'action + contexte + résultat chiffré)",
+          "tags": ["appian", "bpm"]
+        }
+      ],
+      "technologies": ["Appian BPM", "SAP Gateway", "Microsoft Entra ID", "Java 21", "Spring Boot", "Python", "FastAPI"]
+    }
+  ],
+  "education": [
+    {
+      "institution": "TODO",
+      "degree": "TODO",
+      "start_date": "TODO",
+      "end_date": "TODO"
+    }
+  ],
+  "certifications": [],
+  "projects": [],
+  "languages": [
+    { "name": "Français", "level": "TODO" },
+    { "name": "Arabe", "level": "TODO" },
+    { "name": "Anglais", "level": "TODO" }
+  ]
+}
