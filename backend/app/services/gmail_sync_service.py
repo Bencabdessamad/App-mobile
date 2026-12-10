@@ -52,6 +52,7 @@ from app.models.enums import (
     GmailSyncRunStatus,
     GmailSyncTrigger,
 )
+from app.services.email_classification_service import classify_in_place
 from app.services.gmail_data_service import tombstone_email
 
 logger = logging.getLogger("app.gmail.sync")
@@ -592,12 +593,16 @@ class GmailSyncService:
                     if LABEL_INBOX not in p.label_ids:
                         delta.skipped_policy += 1  # not (or no longer) in the INBOX: outside the synced perimeter
                         continue
-                    db.add(self._new_email(p, now))
+                    created = self._new_email(p, now)
+                    classify_in_place(created, now)  # local rules, same transaction; a failure leaves it unclassified
+                    db.add(created)
                     delta.created += 1
                 elif existing.gmail_deleted_at is not None:
                     delta.skipped_policy += 1  # a tombstone is never revived
-                elif self._set_labels(existing, list(p.label_ids), now):
-                    delta.updated += 1
+                else:
+                    if self._set_labels(existing, list(p.label_ids), now):
+                        delta.updated += 1
+                    classify_in_place(existing, now)  # only if it has no category yet (never a reviewed one)
             db.flush()
             self._flush_run(db, ctx, ctx.stats.plus(delta))
             return delta
@@ -624,6 +629,7 @@ class GmailSyncService:
                         labels = [x for x in labels if x not in changed]
                 if self._set_labels(email, labels, now):
                     delta.updated += 1
+                classify_in_place(email, now)  # only if it has no category yet (never a reviewed one)
             db.flush()
             self._flush_run(db, ctx, ctx.stats.plus(delta))
             return delta

@@ -75,17 +75,22 @@ class EmailDirection(StrEnum):
 
 
 class EmailCategory(StrEnum):
-    INTERVIEW = "interview"
+    """What an e-mail is about (J4). ``other`` = no confident match."""
+
+    JOB_OFFER = "job_offer"
+    RECRUITER_RESPONSE = "recruiter_response"
+    INTERVIEW_INVITATION = "interview_invitation"
     REJECTION = "rejection"
-    REQUEST_FOR_INFORMATION = "request_for_information"
-    FOLLOW_UP = "follow_up"
-    APPLICATION_CONFIRMATION = "application_confirmation"
+    NEWSLETTER = "newsletter"
     OTHER = "other"
 
 
 class EmailClassifier(StrEnum):
+    """Who decided the category. ``manual`` (the user) is never overwritten by a synchronisation or a batch."""
+
     RULES = "rules"
-    AI = "ai"
+    AI = "ai"  # reserved: nothing in JobHunter uses an AI classifier
+    MANUAL = "manual"
 
 
 class EmailMatchStatus(StrEnum):

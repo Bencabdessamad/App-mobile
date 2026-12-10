@@ -87,6 +87,8 @@ def test_the_gmail_routes_are_exactly_the_expected_ones():
         # J3b: the manual synchronisation, nothing else
         ("POST", "/api/v1/gmail/sync"), ("GET", "/api/v1/gmail/sync/runs"),
         ("GET", "/api/v1/gmail/sync/runs/{run_id}"),
+        # J4: local classification of the stored e-mails (no Gmail call)
+        ("POST", "/api/v1/gmail/emails/classify"),
     }
     assert not [k for k in schema if re.search(r"/(send|drafts?|messages?)\b", k)]
 

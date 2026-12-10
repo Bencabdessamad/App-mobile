@@ -37,7 +37,7 @@ TOMBSTONE_WIPED_NULL = (
     "body_preview", "sender_name", "reply_to", "recipients", "label_ids", "attachments",
     "rfc_message_id", "in_reply_to", "references_header", "category", "category_confidence",
     "classifier", "interview_at", "extracted", "suggested_application_status", "security_flags",
-    "match_reason", "history_id",
+    "match_reason", "history_id", "category_explanation", "category_indicators", "classified_at",
 )
 _TOMBSTONE_SQL = (
     "gmail_deleted_at IS NULL OR (sender = '' AND subject = '' AND has_attachments = 0 AND "
@@ -86,6 +86,7 @@ class Email(UUIDPrimaryKey, CreatedAtMixin, Base):
         CheckConstraint(json_shape("label_ids", "array"), name="label_ids_json_array"),
         CheckConstraint(json_shape("attachments", "array"), name="attachments_json_array"),
         CheckConstraint(json_shape("extracted", "object"), name="extracted_json_object"),
+        CheckConstraint(json_shape("category_indicators", "array"), name="category_indicators_json_array"),
         CheckConstraint(json_shape("security_flags", "object"), name="security_flags_json_object"),
         CheckConstraint(_TOMBSTONE_SQL, name="tombstone_is_wiped"),
         Index("ix_emails_application_id_received_at", "application_id", "received_at"),
@@ -131,6 +132,10 @@ class Email(UUIDPrimaryKey, CreatedAtMixin, Base):
     category: Mapped[str | None] = mapped_column(String(30), index=True)
     category_confidence: Mapped[float | None] = mapped_column(Float)
     classifier: Mapped[str | None] = mapped_column(String(10))
+    # J4: why (a fixed sentence built from rule descriptions, never a quote of the message) and which rules matched.
+    category_explanation: Mapped[str | None] = mapped_column(String(500))
+    category_indicators: Mapped[list[Any] | None] = mapped_column(JSON(none_as_null=True))
+    classified_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     interview_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), index=True)
     extracted: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     suggested_application_status: Mapped[str | None] = mapped_column(String(20))

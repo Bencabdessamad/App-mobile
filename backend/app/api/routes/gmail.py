@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from app.api.deps import DbSession, get_gmail_service, get_gmail_sync_service
+from app.core.config import get_settings
+from app.schemas.email import ClassifyRequest, ClassifyResponse
 from app.schemas.gmail import (
     DisconnectResponse,
     GmailStatus,
@@ -15,6 +17,7 @@ from app.schemas.gmail import (
     StartRequest,
     StartResponse,
 )
+from app.services.email_classification_service import classify_pending
 from app.services.gmail_connection_service import (
     AlreadyConnectedError,
     GmailConnectionService,
@@ -82,3 +85,18 @@ async def disconnect(db: DbSession, service: Service) -> JSONResponse:
         physically_reclaimed=outcome.physically_reclaimed, warnings=outcome.warnings,
     )
     return JSONResponse(status_code=200 if outcome.local_data_purged else 500, content=body.model_dump(mode="json"))
+
+
+@router.post("/emails/classify", response_model=ClassifyResponse)
+def classify_emails(db: DbSession, body: ClassifyRequest | None = None) -> ClassifyResponse:
+    """Classify previously synchronised e-mails that have no category yet (newest first), at most ``limit`` per call.
+
+    Local only: it reads the stored fields, calls neither Gmail nor any AI service, and never rewrites a message that
+    already has a category (in particular one set by the user). Repeat the call until ``remaining`` is 0. The answer
+    holds counts only, never the content of a message.
+    """
+    if not get_settings().gmail_enabled:
+        raise HTTPException(status_code=503, detail="gmail_disabled")
+    result = classify_pending(db, (body or ClassifyRequest()).limit)
+    return ClassifyResponse(processed=result.processed, classified=result.classified, skipped=result.skipped,
+                            remaining=result.remaining)

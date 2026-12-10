@@ -3,7 +3,7 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models.enums import EmailStatus
+from app.models.enums import EmailCategory, EmailClassifier, EmailStatus
 
 from .common import UTCDatetime, reject_null_fields
 
@@ -42,3 +42,25 @@ class EmailRead(BaseModel):
     received_at: UTCDatetime
     status: EmailStatus
     created_at: UTCDatetime
+    # J4: classification (rules only). ``category`` is null until the message has been classified.
+    category: EmailCategory | None = None
+    category_confidence: float | None = None
+    classifier: EmailClassifier | None = None
+    category_explanation: str | None = None
+    category_indicators: list[str] | None = None
+    classified_at: UTCDatetime | None = None
+
+
+class ClassifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class ClassifyResponse(BaseModel):
+    """Counts only: no subject, sender or body of any message."""
+
+    processed: int
+    classified: dict[str, int]
+    skipped: int
+    remaining: int

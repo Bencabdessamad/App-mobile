@@ -182,7 +182,7 @@ def test_email_check_constraints(db: Session, kw: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("kw", [
-    {"category": "interview", "category_confidence": 0.0, "classifier": "rules"},
+    {"category": "interview_invitation", "category_confidence": 0.0, "classifier": "rules"},
     {"category": "other", "category_confidence": 1.0, "classifier": "ai"},
     {"suggested_application_status": "interview", "interview_at": NOW},
     {"recipients": ["a@b.c"], "label_ids": ["INBOX"], "attachments": [{"name": "cv.pdf", "size": 3}]},
@@ -253,7 +253,7 @@ def test_tombstone_wipes_personal_content_and_keeps_chronology(db: Session) -> N
         sender="hr@corp.io", sender_name="Jane HR", subject="Interview", body_preview="secret body",
         thread_id="t1", reply_to="x@y.z", recipients=["me@example.com"], label_ids=["INBOX"],
         has_attachments=True, attachments=[{"name": "a.pdf"}], rfc_message_id="<a@b>", in_reply_to="<c@d>",
-        references_header="<c@d>", category="interview", category_confidence=0.9, classifier="rules",
+        references_header="<c@d>", category="interview_invitation", category_confidence=0.9, classifier="rules",
         interview_at=NOW, extracted={"company": "Acme"}, suggested_application_status="interview",
         security_flags={"x": 1}, history_id="123", application_id=app_.id, match_status="confirmed",
         match_confidence=0.8, match_reason="same thread", direction="inbound", status="processed",

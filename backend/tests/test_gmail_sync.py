@@ -29,7 +29,7 @@ def test_first_sync_stores_inbox_messages_and_sets_the_cursor_only_when_complete
     assert set(world.emails()) == {"m0", "m1", "m2"}
     e = world.emails()["m0"]
     assert e.sender == "jane@corp.example" and e.status == "unread" and e.direction == "inbound"
-    assert e.category is None and e.classifier is None and e.application_id is None  # no business classification
+    assert (e.category, e.classifier) == ("interview_invitation", "rules") and e.application_id is None  # J4: rules only
     assert e.match_status == "unmatched" and e.security_flags is None and e.synced_at == NOW
     assert e.received_at.tzinfo is not None and e.gmail_deleted_at is None
 
@@ -107,14 +107,14 @@ def test_existing_business_data_is_never_touched_by_a_full_sync(world: World, fa
     add_inbox(fake_gmail, 1)
     run(world.sync())
     with world.db() as db:
-        db.execute(text("UPDATE emails SET category='interview', classifier='rules', category_confidence=0.9, "
+        db.execute(text("UPDATE emails SET category='interview_invitation', classifier='rules', category_confidence=0.9, "
                         "status='processed', match_status='confirmed', extracted='{\"k\": 1}'"))
         db.commit()
     fake_gmail.messages["m0"]["labelIds"] = ["INBOX"]  # Gmail changed since: a full sync still leaves known rows alone
     run(world.sync("full"))
     e = world.emails()["m0"]
     assert (e.category, e.classifier, e.status, e.match_status, e.extracted) == (
-        "interview", "rules", "processed", "confirmed", {"k": 1})
+        "interview_invitation", "rules", "processed", "confirmed", {"k": 1})
     assert e.label_ids == ["INBOX", "UNREAD"]
 
 
