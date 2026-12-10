@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     gmail_sync_run_timeout_seconds: float = Field(default=600.0, ge=30, le=3600)
     gmail_sync_batch_size: int = Field(default=25, ge=1, le=100)
     gmail_sync_cancel_wait_seconds: float = Field(default=30.0, ge=1, le=300)
+    gmail_sync_periodic_enabled: bool = False  # J3c-3: a dedicated asyncio loop, off unless asked for
+    gmail_sync_interval_minutes: int = Field(default=30, ge=10, le=1440)
 
     # --- Outbound HTTP (all connectors) ---
     http_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
@@ -140,6 +142,8 @@ class Settings(BaseSettings):
             raise ValueError("GMAIL_ENABLED=true requires API_ACCESS_TOKEN (the API must be protected)")
         if self.gmail_enabled and (self.gmail_oauth_client_id is None or self.gmail_oauth_client_secret is None):
             raise ValueError("GMAIL_ENABLED=true requires GMAIL_OAUTH_CLIENT_ID and GMAIL_OAUTH_CLIENT_SECRET")
+        if self.gmail_sync_periodic_enabled and not self.gmail_enabled:
+            raise ValueError("GMAIL_SYNC_PERIODIC_ENABLED=true requires GMAIL_ENABLED=true")
         if self.gmail_enabled:
             self._check_redirect_uri()
         return self

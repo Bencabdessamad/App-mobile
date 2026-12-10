@@ -209,8 +209,7 @@ class GmailConnectionService:
             "sync": self._sync_block(db, account, active_run_id),
         }
 
-    @staticmethod
-    def _sync_block(db: Session, account: GmailAccount | None, active_run_id: uuid.UUID | None) -> dict[str, object]:
+    def _sync_block(self, db: Session, account: GmailAccount | None, active_run_id: uuid.UUID | None) -> dict[str, object]:
         has_cursor = account is not None and bool(account.history_id)
         last = None
         if account is not None:  # without a connection there is no synchronisation history to speak of
@@ -227,8 +226,12 @@ class GmailConnectionService:
             "last_run": None if last is None else {
                 "id": last.id, "status": last.status, "finished_at": last.finished_at, "error_code": last.error_code,
             },
-            # Periodic synchronisation does not exist yet (J3c-3): nothing is scheduled, nothing is invented.
-            "periodic": {"enabled": False, "interval_minutes": None, "next_run_at": None},
+            # The loop's timer lives in memory only: the next run time is not reported (always null).
+            "periodic": {
+                "enabled": self._s.gmail_sync_periodic_enabled,
+                "interval_minutes": self._s.gmail_sync_interval_minutes if self._s.gmail_sync_periodic_enabled else None,
+                "next_run_at": None,
+            },
         }
 
     # ----------------------------------------------------------------------------------------- disconnect

@@ -18,6 +18,7 @@ from app.core.config import get_settings
 from app.core.exceptions import ConflictError, InvalidRequestError, NotFoundError
 from app.core.log_redaction import install_log_redaction
 from app.gmail.lifecycle import start_gmail, stop_gmail
+from app.gmail.periodic import start_periodic, stop_periodic
 from app.gmail.single_worker import SingleWorkerGuard, check_worker_count
 from app.profile import ProfileError, ProfileNotFoundError
 from app.scheduler import start_scheduler, stop_scheduler
@@ -57,9 +58,11 @@ def create_app() -> FastAPI:
             start_gmail(guard, sync)  # lock first (raises SingleWorkerError if held elsewhere), THEN the orphan sweep
         scheduler = start_scheduler(settings, service.run_scheduled)  # non-blocking
         app.state.scheduler = scheduler
+        periodic = start_periodic(settings, sync, get_session_factory()) if sync is not None else None
         try:
             yield
         finally:
+            await stop_periodic(periodic)  # first: no new run can be admitted once the loop is gone
             stop_scheduler(scheduler)
             if guard is not None and sync is not None:
                 await stop_gmail(guard, sync)  # releases the lock only after a really clean stop
