@@ -13,6 +13,7 @@ from app.gmail.oauth import GoogleOAuthClient, OAuthFlowStore
 from app.profile import Profile, get_profile
 from app.services.discovery_service import DiscoveryService, SessionFactory
 from app.services.gmail_connection_service import GmailConnectionService
+from app.services.gmail_sync_service import GmailSyncService
 from app.services.scoring_service import ScoringService
 
 DbSession = Annotated[Session, Depends(get_db)]
@@ -67,8 +68,28 @@ def get_google_oauth_client() -> GoogleOAuthClient:
     return GoogleOAuthClient(get_settings())
 
 
+_gmail_sync_service: GmailSyncService | None = None
+
+
+def get_gmail_sync_service(factory: Annotated[SessionFactory, Depends(get_session_factory)]) -> GmailSyncService:
+    """The single synchronisation service of this process (one worker only, enforced at startup).
+
+    It owns the active-run registry, so it must be shared by every request; ``reset_gmail_sync_service`` is for tests.
+    """
+    global _gmail_sync_service
+    if _gmail_sync_service is None:
+        _gmail_sync_service = GmailSyncService(get_settings(), factory)  # type: ignore[arg-type]
+    return _gmail_sync_service
+
+
+def reset_gmail_sync_service() -> None:
+    global _gmail_sync_service
+    _gmail_sync_service = None
+
+
 def get_gmail_service(
     store: Annotated[OAuthFlowStore, Depends(get_oauth_flow_store)],
     google: Annotated[GoogleOAuthClient, Depends(get_google_oauth_client)],
+    sync: Annotated[GmailSyncService, Depends(get_gmail_sync_service)],
 ) -> GmailConnectionService:
-    return GmailConnectionService(get_settings(), store, google)
+    return GmailConnectionService(get_settings(), store, google, sync_guard=sync)

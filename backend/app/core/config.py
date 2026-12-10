@@ -8,7 +8,6 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.gmail.crypto import InvalidKeyError, parse_key
 
-
 BASE_DIR = Path(__file__).resolve().parents[2]
 MIN_API_TOKEN_LENGTH = 32
 # Path (relative to API_PREFIX) of the OAuth callback route. The redirect URI registered in Google Cloud Console
@@ -52,6 +51,20 @@ class Settings(BaseSettings):
     # Optional: refuse (and revoke) any Google account other than this one.
     gmail_expected_email: str | None = None
     gmail_oauth_flow_ttl_seconds: int = Field(default=600, ge=60, le=900)
+
+    # --- Gmail synchronisation (J3a): read-only, INBOX only, bounded window ---
+    gmail_sync_initial_days: int = Field(default=30, ge=1, le=365)
+    gmail_sync_initial_max_messages: int = Field(default=200, ge=1, le=2000)
+    gmail_sync_preview_chars: int = Field(default=4000, ge=200, le=10000)
+    gmail_sync_max_message_bytes: int = Field(default=2_000_000, ge=100_000, le=10_000_000)
+    gmail_sync_page_size: int = Field(default=100, ge=10, le=500)
+    gmail_sync_concurrency: int = Field(default=4, ge=1, le=8)
+    gmail_sync_max_retries: int = Field(default=3, ge=0, le=6)  # retries after the first attempt
+    gmail_sync_retry_base_seconds: float = Field(default=1.0, ge=0, le=60)
+    gmail_sync_retry_max_seconds: float = Field(default=30.0, ge=0, le=300)
+    gmail_sync_run_timeout_seconds: float = Field(default=600.0, ge=30, le=3600)
+    gmail_sync_batch_size: int = Field(default=25, ge=1, le=100)
+    gmail_sync_cancel_wait_seconds: float = Field(default=30.0, ge=1, le=300)
 
     # --- Outbound HTTP (all connectors) ---
     http_timeout_seconds: float = Field(default=15.0, gt=0, le=120)

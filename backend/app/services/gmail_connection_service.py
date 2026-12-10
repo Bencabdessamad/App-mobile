@@ -4,7 +4,9 @@ Nothing here reads, lists, drafts or sends mail. Secrets handled in memory only:
 token (used once for ``users/me/profile`` and dropped), refresh token (encrypted before it touches the database).
 """
 import logging
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
@@ -30,6 +32,15 @@ from app.services.gmail_data_service import PurgeReport, purge_gmail_data, recla
 logger = logging.getLogger(__name__)
 
 MANUAL_REVOCATION_HINT = "Remove the access manually at https://myaccount.google.com/permissions"
+
+
+class SyncGuard(Protocol):
+    """What the disconnection needs from the sync service (J3a): stop new runs, stop the active one for real.
+
+    ``exclusive()`` raises ``SyncStillRunningError`` (before yielding) when the run does not terminate in time.
+    """
+
+    def exclusive(self, timeout: float | None = None) -> AbstractAsyncContextManager[None]: ...
 
 
 class GmailDisabledError(Exception):
@@ -64,10 +75,14 @@ def _account(db: Session, *, with_token: bool = False) -> GmailAccount | None:
 
 
 class GmailConnectionService:
-    def __init__(self, settings: Settings, store: OAuthFlowStore, google: GoogleOAuthClient) -> None:
+    def __init__(
+        self, settings: Settings, store: OAuthFlowStore, google: GoogleOAuthClient,
+        sync_guard: SyncGuard | None = None,
+    ) -> None:
         self._s = settings
         self._store = store
         self._google = google
+        self._sync_guard = sync_guard
 
     # ---------------------------------------------------------------------------------------------- start
     def start(self, db: Session) -> PendingFlow:
@@ -188,6 +203,18 @@ class GmailConnectionService:
 
     # ----------------------------------------------------------------------------------------- disconnect
     async def disconnect(self, db: Session) -> DisconnectOutcome:
+        """Stop any synchronisation FOR REAL, then revoke and purge (see ``_disconnect``).
+
+        The whole disconnection runs inside ``sync_guard.exclusive()``: no new run can start, the active run is cancelled
+        and has really terminated (its writes included) before the first revocation or purge. If it does not terminate
+        in time, ``SyncStillRunningError`` propagates and NOTHING is revoked or purged.
+        """
+        if self._sync_guard is None:
+            return await self._disconnect(db)
+        async with self._sync_guard.exclusive():
+            return await self._disconnect(db)
+
+    async def _disconnect(self, db: Session) -> DisconnectOutcome:
         """Revoke at Google, then ALWAYS try the local purge, whatever the revocation returned.
 
         The revocation goes first on purpose: once the local row is gone the token is gone too, and a grant

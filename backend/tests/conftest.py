@@ -15,6 +15,7 @@ from app.api.deps import (
     get_google_oauth_client,
     get_oauth_flow_store,
     get_session_factory,
+    reset_gmail_sync_service,
 )
 from app.connectors import ConnectorRegistry
 from app.connectors.remotive import RemotiveConnector
@@ -28,7 +29,9 @@ from app.main import app
 from app.models import Base
 from app.profile import Profile, load_profile_file
 
+from .fakes_gmail import FakeGmail
 from .fakes_google import CLIENT_ID, CLIENT_SECRET, FakeGoogle
+from .sync_helpers import World, WorldFactory
 
 MASTER_CV = Path(__file__).resolve().parent.parent / "data" / "master_cv.json"
 TEST_API_TOKEN = "test-api-token-" + "a1b2c3d4" * 4  # fake, test-only
@@ -52,8 +55,10 @@ def _isolated_gmail_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     monkeypatch.setattr(single_worker, "LOCK_PATH", tmp_path / "gmail-oauth.lock")
     monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
     get_oauth_flow_store.cache_clear()
+    reset_gmail_sync_service()
     yield
     get_oauth_flow_store.cache_clear()
+    reset_gmail_sync_service()
 
 
 @pytest.fixture(autouse=True)
@@ -259,3 +264,30 @@ def api(gmail_app: None) -> Iterator[TestClient]:
 def browser(gmail_app: None) -> Iterator[TestClient]:
     """The browser of the backend host: loopback peer, Host localhost:8000, NO API token."""
     yield TestClient(app, base_url="http://localhost:8000", client=LOOPBACK, follow_redirects=False)
+
+
+# ---- Gmail synchronisation (J3a): Gmail is always a MockTransport ------------------------------------
+@pytest.fixture()
+def fake_gmail() -> Iterator[FakeGmail]:
+    fake = FakeGmail()
+    yield fake
+    assert fake.unexpected == [], f"unexpected Gmail requests: {fake.unexpected}"  # only GET gmail + POST token
+
+
+@pytest.fixture()
+def make_world(tmp_path: Path, fake_gmail: FakeGmail) -> Iterator[WorldFactory]:
+    created: list[World] = []
+
+    def factory(**overrides: Any) -> World:
+        world = World(tmp_path, fake_gmail, **overrides)
+        created.append(world)
+        return world
+
+    yield factory
+    for w in created:
+        w.engine.dispose()
+
+
+@pytest.fixture()
+def world(make_world: WorldFactory) -> World:
+    return make_world()

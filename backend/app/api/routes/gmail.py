@@ -20,6 +20,7 @@ from app.services.gmail_connection_service import (
     GmailConnectionService,
     GmailDisabledError,
 )
+from app.services.gmail_sync_service import SyncStillRunningError
 
 router = APIRouter(prefix="/gmail", tags=["gmail"])
 Service = Annotated[GmailConnectionService, Depends(get_gmail_service)]
@@ -54,8 +55,13 @@ async def disconnect(db: DbSession, service: Service) -> JSONResponse:
 
     200 when the local purge succeeded (check ``complete`` and ``warnings`` for the Google side),
     500 when the local purge itself failed (``complete`` is then false).
+    409 ``sync_still_running`` when a running synchronisation could not be stopped in time: nothing was done.
     """
-    outcome = await service.disconnect(db)
+    try:
+        outcome = await service.disconnect(db)
+    except SyncStillRunningError:
+        # A synchronisation could not be stopped in time: nothing was revoked, nothing was purged.
+        raise HTTPException(status_code=409, detail="sync_still_running") from None
     body = DisconnectResponse(
         complete=outcome.complete, local_data_purged=outcome.local_data_purged,
         revocation=outcome.revocation,  # type: ignore[arg-type]
