@@ -35,6 +35,13 @@ logger = logging.getLogger(__name__)
 MANUAL_REVOCATION_HINT = "Remove the access manually at https://myaccount.google.com/permissions"
 
 
+REAUTH_MESSAGE = (
+    "Google no longer accepts the stored authorisation (expired or revoked). Synchronisation is paused and no request "
+    "is sent to Google. Your emails, applications and history are kept. Reconnect the same account with "
+    "POST /gmail/oauth/start to resume."
+)
+
+
 class SyncGuard(Protocol):
     """What the disconnection needs from the sync service (J3a): stop new runs, stop the active one for real.
 
@@ -188,6 +195,7 @@ class GmailConnectionService:
         process (the route reads it from the sync service's memory registry).
         """
         account = _account(db)
+        needs_reauth = account is not None and account.status == GmailAccountStatus.NEEDS_REAUTH.value
         active, expires_at = self._store.pending()
         last = self._store.last_result
         s = self._s
@@ -203,6 +211,9 @@ class GmailConnectionService:
             "connected_at": None if account is None else account.connected_at,
             "token_updated_at": None if account is None else account.token_updated_at,
             "last_error_code": None if account is None else account.last_error_code,
+            "last_error_at": None if account is None else account.last_error_at,
+            "reauth_required": needs_reauth,
+            "message": REAUTH_MESSAGE if needs_reauth else None,
             "pending_flow": {"active": active, "expires_at": expires_at},
             "last_oauth_result": None if last is None else {"ok": last.ok, "code": last.code, "at": last.at},
             "redirect_uri": s.gmail_oauth_redirect_uri,

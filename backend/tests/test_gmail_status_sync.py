@@ -25,7 +25,8 @@ CURSOR = "98765432101234"  # a recognisable cursor: it must never show up anywhe
 SYNC_KEYS = {"last_sync_at", "last_success_at", "has_cursor", "cursor_updated_at", "active_run_id", "last_run",
              "periodic"}
 TOP_KEYS = {"enabled", "configured", "state", "google_email", "granted_scopes", "connected_at", "token_updated_at",
-            "last_error_code", "pending_flow", "last_oauth_result", "redirect_uri", "sync"}
+            "last_error_code", "last_error_at", "reauth_required", "message", "pending_flow", "last_oauth_result",
+            "redirect_uri", "sync"}
 EMPTY_SYNC = {"last_sync_at": None, "last_success_at": None, "has_cursor": False, "cursor_updated_at": None,
               "active_run_id": None, "last_run": None,
               "periodic": {"enabled": False, "interval_minutes": None, "next_run_at": None}}

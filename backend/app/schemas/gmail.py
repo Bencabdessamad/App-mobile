@@ -83,6 +83,9 @@ class GmailStatus(BaseModel):
     connected_at: UTCDatetime | None = None
     token_updated_at: UTCDatetime | None = None
     last_error_code: str | None = None  # one of the exposable codes, else null (same rule as the runs)
+    last_error_at: UTCDatetime | None = None
+    reauth_required: bool = False  # true only in the needs_reauth state: reconnect through /gmail/oauth/start
+    message: str | None = None  # a fixed, human-readable sentence (never derived from Google's answer)
     pending_flow: PendingFlowInfo
     last_oauth_result: OAuthResultInfo | None = None
     redirect_uri: str  # compare it with the "Authorized redirect URI" in Google Cloud Console
