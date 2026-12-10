@@ -9,6 +9,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app import main as app_main
 from app.api.deps import (
     get_ai_analyzer,
     get_connector_registry,
@@ -56,9 +57,15 @@ def _isolated_gmail_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
     get_oauth_flow_store.cache_clear()
     reset_gmail_sync_service()
+    # The lifespan builds the sync service on the default database: never let a test reach data/app.db.
+    lifespan_engine = create_db_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(lifespan_engine)
+    lifespan_factory = sessionmaker(bind=lifespan_engine, autoflush=False, expire_on_commit=False)
+    monkeypatch.setattr(app_main, "get_session_factory", lambda: lifespan_factory)
     yield
     get_oauth_flow_store.cache_clear()
     reset_gmail_sync_service()
+    lifespan_engine.dispose()
 
 
 @pytest.fixture(autouse=True)
@@ -291,3 +298,18 @@ def make_world(tmp_path: Path, fake_gmail: FakeGmail) -> Iterator[WorldFactory]:
 @pytest.fixture()
 def world(make_world: WorldFactory) -> World:
     return make_world()
+
+
+@pytest.fixture()
+def real_disconnect(world: World, google: FakeGoogle, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Make the REAL /gmail/disconnect route work on the World: same encryption key, fake Google."""
+    monkeypatch.setenv("GMAIL_ENABLED", "true")
+    monkeypatch.setenv("GMAIL_TOKEN_ENCRYPTION_KEY", world.key)
+    monkeypatch.setenv("GMAIL_OAUTH_CLIENT_ID", CLIENT_ID)
+    monkeypatch.setenv("GMAIL_OAUTH_CLIENT_SECRET", CLIENT_SECRET)
+    get_settings.cache_clear()
+    app.dependency_overrides[get_google_oauth_client] = lambda: GoogleOAuthClient(
+        get_settings(), transport=httpx.MockTransport(google)
+    )
+    yield
+    app.dependency_overrides.pop(get_google_oauth_client, None)

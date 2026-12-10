@@ -75,7 +75,7 @@ def test_the_token_request_asks_for_no_scope(world: World, fake_gmail: FakeGmail
         assert b"scope" not in request.content and b"grant_type=refresh_token" in request.content
 
 
-def test_j3a_adds_no_http_route():
+def test_the_gmail_routes_are_exactly_the_expected_ones():
     from app.api.routes import gmail_callback
 
     schema = app.openapi()["paths"]
@@ -84,8 +84,11 @@ def test_j3a_adds_no_http_route():
     assert paths == {
         ("POST", "/api/v1/gmail/oauth/start"), ("GET", "/api/v1/gmail/oauth/callback"),
         ("GET", "/api/v1/gmail/status"), ("POST", "/api/v1/gmail/disconnect"),
+        # J3b: the manual synchronisation, nothing else
+        ("POST", "/api/v1/gmail/sync"), ("GET", "/api/v1/gmail/sync/runs"),
+        ("GET", "/api/v1/gmail/sync/runs/{run_id}"),
     }
-    assert not [k for k in schema if re.search(r"/(send|drafts?|sync)\b", k)]
+    assert not [k for k in schema if re.search(r"/(send|drafts?|messages?)\b", k)]
 
 
 # ------------------------------------------------------------------------------------------ logs / errors

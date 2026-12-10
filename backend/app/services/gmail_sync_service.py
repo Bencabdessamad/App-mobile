@@ -84,6 +84,11 @@ class SyncClosed(Exception):
     """A disconnection (or shutdown) is in progress: no batch may be written."""
 
 
+class ServiceClosedError(Exception):
+    """The service has been shut down (or is shutting down): no exclusive operation (disconnection, maintenance) may
+    start any more. Raised BEFORE the body of ``exclusive()`` runs, so nothing is revoked, purged or modified."""
+
+
 class SyncStillRunningError(Exception):
     """The active run did not terminate within the allowed time: the caller must NOT purge anything."""
 
@@ -204,7 +209,9 @@ class GmailSyncService:
             )
             db.add(run)
             db.commit()
-            return _Ctx(run.id, AccountBinding(account.id, account.refresh_token_encrypted), resolved, cursor, limit)
+            ctx = _Ctx(run.id, AccountBinding(account.id, account.refresh_token_encrypted), resolved, cursor, limit)
+            ctx.details["requested_mode"] = mode  # the run's flushes rewrite `details` from the context: keep it there
+            return ctx
 
     def _sweep(self, db: Session) -> int:
         stale = db.scalars(select(GmailSyncRun).where(GmailSyncRun.status.in_(
@@ -232,13 +239,26 @@ class GmailSyncService:
     async def exclusive(self, timeout: float | None = None) -> AsyncIterator[None]:
         """Stop new runs, cancel the active one and wait for its REAL termination; then yield.
 
-        If the run does not end within ``timeout``, ``SyncStillRunningError`` is raised BEFORE the body executes:
-        the caller must not purge anything. No lock is held by a run, so this can always take the admission lock.
+        * Refused once the service is closed (``ServiceClosedError``, raised BEFORE the body, before any revocation or
+          purge): ``shutdown()`` closes the door for good, then waits for every exclusive operation that is already
+          inside (it takes ``_maintenance`` too). An operation still QUEUED for ``_maintenance`` when the shutdown starts
+          has done nothing yet and is refused as soon as it gets the lock; a refusal never touches any lock or flag
+          owned by another operation (``_closing`` is only ever set by the current ``_maintenance`` holder).
+        * If the active run does not end within ``timeout``, ``SyncStillRunningError`` is raised BEFORE the body: the
+          caller must not purge anything.
+
+        Lock order is always ``_maintenance`` -> ``_admission`` (``start_run`` only ever takes ``_admission``, and
+        nothing is awaited while ``_admission`` is held), so these locks cannot deadlock with each other; ``_closing`` is
+        a plain flag, not a lock.
         """
+        if self._closed:  # fast refusal: do not even queue behind a running operation
+            raise ServiceClosedError
         wait = self._s.gmail_sync_cancel_wait_seconds if timeout is None else timeout
         async with self._maintenance:
             async with self._admission:
-                self._closing = True
+                if self._closed:  # closed while this operation was queued: nothing has been done yet
+                    raise ServiceClosedError
+                self._closing = True  # from here this operation is "inside": a shutdown will wait for its end
                 active = self._active
             try:
                 if active is not None:
@@ -252,14 +272,46 @@ class GmailSyncService:
             finally:
                 self._closing = False
 
-    async def shutdown(self, grace: float | None = None) -> None:
-        """Permanent version of ``exclusive`` for the application shutdown (wired by the lifespan in J3b)."""
-        self._closed = True
+    async def shutdown(self, grace: float | None = None) -> bool:
+        """Permanent, cancellation-safe closing of the service (application shutdown). Never raises on a timeout.
+
+        Returns True ONLY when, within ``grace`` seconds (one budget for everything):
+        * no run is active any more (the cancelled task is really over, so none of its SQLite writes can happen);
+        * no ``exclusive()`` operation is still executing (a disconnection that ended the run may still be revoking or
+          purging while holding ``_maintenance``: the shutdown waits for it by taking that very lock);
+        * every database connection has been given back (no session left open).
+        Returns False (and logs) otherwise: the caller must then NOT release the single-worker lock nor dispose the
+        engine, and must not call the shutdown clean.
+
+        If the shutdown itself is cancelled, ``CancelledError`` propagates: the locks are released by their context
+        managers, nothing is marked finished, and the service stays closed (``_closed`` never reopens).
+        """
+        wait = self._s.gmail_sync_cancel_wait_seconds if grace is None else grace
+        self._closed = True  # no new run from now on, whatever happens next
         try:
-            async with self.exclusive(grace):
-                pass
-        except SyncStillRunningError:
-            logger.error("gmail sync: the active run did not stop within the grace period")
+            async with asyncio.timeout(wait):
+                async with self._maintenance:  # waits for a disconnection / maintenance still in progress
+                    async with self._admission:
+                        active = self._active
+                    if active is not None:
+                        if active.task is not None:
+                            active.task.cancel()
+                        await active.done.wait()  # the task is over: no further write of this run
+                while self.connections_in_use() > 0:  # e.g. the request session of a disconnection finishing up
+                    await asyncio.sleep(0.005)
+        except TimeoutError:
+            logger.error(
+                "gmail sync: shutdown incomplete (active run: %s, database connections in use: %d)",
+                self._active is not None, self.connections_in_use(),
+            )
+            return False
+        return True
+
+    def connections_in_use(self) -> int:
+        """Database connections currently checked out of the pool (0 when the pool cannot tell)."""
+        bind = getattr(self._factory, "kw", {}).get("bind")
+        checkedout = getattr(getattr(bind, "pool", None), "checkedout", None)
+        return int(checkedout()) if callable(checkedout) else 0
 
     async def wait_idle(self) -> None:
         active = self._active

@@ -6,17 +6,22 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.deps import get_connector_registry, get_oauth_flow_store, get_session_factory
+from app.api.deps import (
+    get_connector_registry,
+    get_gmail_sync_service,
+    get_oauth_flow_store,
+    get_session_factory,
+)
 from app.api.router import api_router
 from app.api.routes import gmail_callback, health
 from app.core.config import get_settings
 from app.core.exceptions import ConflictError, InvalidRequestError, NotFoundError
 from app.core.log_redaction import install_log_redaction
+from app.gmail.lifecycle import start_gmail, stop_gmail
 from app.gmail.single_worker import SingleWorkerGuard, check_worker_count
 from app.profile import ProfileError, ProfileNotFoundError
 from app.scheduler import start_scheduler, stop_scheduler
 from app.services.discovery_service import DiscoveryService
-
 
 log = logging.getLogger(__name__)
 
@@ -46,16 +51,18 @@ def create_app() -> FastAPI:
         install_log_redaction(_secret_values)  # again: uvicorn configures its logging before the app starts
         service = DiscoveryService(get_session_factory(), get_connector_registry(), settings)
         guard = SingleWorkerGuard() if get_settings().gmail_enabled else None
+        sync = None
         if guard is not None:
-            guard.acquire()  # raises SingleWorkerError if another worker/process already runs Gmail
+            sync = get_gmail_sync_service(get_session_factory())  # the same singleton the requests use
+            start_gmail(guard, sync)  # lock first (raises SingleWorkerError if held elsewhere), THEN the orphan sweep
         scheduler = start_scheduler(settings, service.run_scheduled)  # non-blocking
         app.state.scheduler = scheduler
         try:
             yield
         finally:
             stop_scheduler(scheduler)
-            if guard is not None:
-                guard.release()
+            if guard is not None and sync is not None:
+                await stop_gmail(guard, sync)  # releases the lock only after a really clean stop
 
     app = FastAPI(
         title=settings.app_name, version=settings.app_version, debug=settings.debug,

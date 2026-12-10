@@ -82,6 +82,12 @@ def get_gmail_sync_service(factory: Annotated[SessionFactory, Depends(get_sessio
     return _gmail_sync_service
 
 
+def set_gmail_sync_service(service: GmailSyncService | None) -> None:
+    """Install the process-wide service (tests only: a fake Gmail transport, a throw-away database)."""
+    global _gmail_sync_service
+    _gmail_sync_service = service
+
+
 def reset_gmail_sync_service() -> None:
     global _gmail_sync_service
     _gmail_sync_service = None
