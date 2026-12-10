@@ -169,8 +169,16 @@ class GmailSyncService:
         self._closed = False
 
     # ==================================================================================== admission
-    async def start_run(self, mode: str = "auto", max_messages: int | None = None) -> uuid.UUID:
-        """Create the ``pending`` run and start its task. Returns at once: the run is NOT finished."""
+    async def start_run(self, mode: str = "auto", max_messages: int | None = None,
+                        trigger: str = GmailSyncTrigger.MANUAL.value) -> uuid.UUID:
+        """Create the ``pending`` run and start its task. Returns at once: the run is NOT finished.
+
+        ``trigger`` is ``manual`` (default, the API) or ``scheduled``; anything else is a programming error
+        (``ValueError``), raised before any lock is taken or row written.
+        """
+        if trigger not in {t.value for t in GmailSyncTrigger}:
+            raise ValueError(f"invalid sync trigger: {trigger!r}")
+        trigger = GmailSyncTrigger(trigger).value
         async with self._admission:
             if not self._s.gmail_enabled:
                 raise SyncRefused("gmail_disabled")
@@ -179,14 +187,14 @@ class GmailSyncService:
             if self._active is not None:
                 raise SyncRefused("sync_in_progress")
             # From here to the registration of the task there is no `await`: the admission is atomic.
-            ctx = self._admit(mode, max_messages)
+            ctx = self._admit(mode, max_messages, trigger)
             done = asyncio.Event()
             task = asyncio.create_task(self._run(ctx), name=f"gmail-sync-{ctx.run_id}")
             task.add_done_callback(lambda t: self._task_finished(ctx, done, t))
             self._active = ActiveRun(ctx.run_id, task, done)
             return ctx.run_id
 
-    def _admit(self, mode: str, max_messages: int | None) -> _Ctx:
+    def _admit(self, mode: str, max_messages: int | None, trigger: str) -> _Ctx:
         with self._factory() as db:
             account = db.scalars(select(GmailAccount).options(undefer(GmailAccount.refresh_token_encrypted))).first()
             if account is None:
@@ -203,7 +211,7 @@ class GmailSyncService:
             if max_messages is not None:
                 limit = max(1, min(limit, max_messages))
             run = GmailSyncRun(
-                mode=resolved, trigger=GmailSyncTrigger.MANUAL.value, status=GmailSyncRunStatus.PENDING.value,
+                mode=resolved, trigger=trigger, status=GmailSyncRunStatus.PENDING.value,
                 history_id_start=cursor if resolved == GmailSyncMode.INCREMENTAL.value else None,
                 details={"requested_mode": mode},
             )

@@ -292,3 +292,25 @@ def test_the_run_leaves_no_session_or_connection_open(world: World, fake_gmail: 
     run(world.sync())
     assert world.engine.pool.checkedout() == 0
     assert world.service.active_run_id is None
+
+
+# ------------------------------------------------------------------------------------------- J3c-2: trigger
+def test_the_trigger_defaults_to_manual_and_scheduled_is_recorded(world: World, fake_gmail: FakeGmail):
+    world.connect()
+    add_inbox(fake_gmail, 2)
+    default = run(world.sync())
+    scheduled = run(world.sync(trigger="scheduled"))
+    explicit = run(world.sync(trigger="manual"))
+    assert [r.trigger for r in (default, scheduled, explicit)] == ["manual", "scheduled", "manual"]
+    assert default.status == scheduled.status == explicit.status == "completed"
+
+
+@pytest.mark.parametrize("bad", ["", "MANUAL", "Scheduled", "cron", "manual ", None, 1])
+def test_an_invalid_trigger_is_refused_before_anything_is_written(world: World, fake_gmail: FakeGmail, bad):
+    world.connect()
+    add_inbox(fake_gmail, 1)
+    with pytest.raises(ValueError, match="invalid sync trigger"):
+        run(world.service.start_run("full", trigger=bad))
+    with world.db() as db:
+        assert db.execute(text("SELECT COUNT(*) FROM gmail_sync_runs")).scalar_one() == 0
+    assert run(world.sync()).status == "completed"  # nothing was left locked or active
