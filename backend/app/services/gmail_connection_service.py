@@ -4,6 +4,7 @@ Nothing here reads, lists, drafts or sends mail. Secrets handled in memory only:
 token (used once for ``users/me/profile`` and dropped), refresh token (encrypted before it touches the database).
 """
 import logging
+import uuid
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -25,7 +26,7 @@ from app.gmail.oauth import (
     build_authorization_url,
     require_exact_scopes,
 )
-from app.models import GmailAccount, GmailAccountStatus
+from app.models import GmailAccount, GmailAccountStatus, GmailSyncRun
 from app.models.base import utcnow
 from app.services.gmail_data_service import PurgeReport, purge_gmail_data, reclaim_space
 
@@ -179,7 +180,13 @@ class GmailConnectionService:
             raise OAuthError("storage_error") from None
 
     # --------------------------------------------------------------------------------------------- status
-    def status(self, db: Session) -> dict[str, object]:
+    def status(self, db: Session, active_run_id: uuid.UUID | None = None) -> dict[str, object]:
+        """The connection state plus a read-only ``sync`` block.
+
+        Every field is listed explicitly (nothing is serialised from the row). Reads only: no Google call, no lock of
+        the synchronisation, never the token, never the cursor value. ``active_run_id`` is the run executing in this
+        process (the route reads it from the sync service's memory registry).
+        """
         account = _account(db)
         active, expires_at = self._store.pending()
         last = self._store.last_result
@@ -199,6 +206,29 @@ class GmailConnectionService:
             "pending_flow": {"active": active, "expires_at": expires_at},
             "last_oauth_result": None if last is None else {"ok": last.ok, "code": last.code, "at": last.at},
             "redirect_uri": s.gmail_oauth_redirect_uri,
+            "sync": self._sync_block(db, account, active_run_id),
+        }
+
+    @staticmethod
+    def _sync_block(db: Session, account: GmailAccount | None, active_run_id: uuid.UUID | None) -> dict[str, object]:
+        has_cursor = account is not None and bool(account.history_id)
+        last = None
+        if account is not None:  # without a connection there is no synchronisation history to speak of
+            last = db.execute(
+                select(GmailSyncRun.id, GmailSyncRun.status, GmailSyncRun.finished_at, GmailSyncRun.error_code)
+                .order_by(GmailSyncRun.created_at.desc(), GmailSyncRun.id).limit(1)
+            ).first()
+        return {
+            "last_sync_at": None if account is None else account.last_sync_at,
+            "last_success_at": None if account is None else account.last_success_at,
+            "has_cursor": has_cursor,
+            "cursor_updated_at": account.history_id_updated_at if account is not None and has_cursor else None,
+            "active_run_id": active_run_id if account is not None else None,
+            "last_run": None if last is None else {
+                "id": last.id, "status": last.status, "finished_at": last.finished_at, "error_code": last.error_code,
+            },
+            # Periodic synchronisation does not exist yet (J3c-3): nothing is scheduled, nothing is invented.
+            "periodic": {"enabled": False, "interval_minutes": None, "next_run_at": None},
         }
 
     # ----------------------------------------------------------------------------------------- disconnect

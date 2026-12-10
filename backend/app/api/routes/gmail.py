@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
-from app.api.deps import DbSession, get_gmail_service
+from app.api.deps import DbSession, get_gmail_service, get_gmail_sync_service
 from app.schemas.gmail import (
     DisconnectResponse,
     GmailStatus,
@@ -20,10 +20,15 @@ from app.services.gmail_connection_service import (
     GmailConnectionService,
     GmailDisabledError,
 )
-from app.services.gmail_sync_service import ServiceClosedError, SyncStillRunningError
+from app.services.gmail_sync_service import (
+    GmailSyncService,
+    ServiceClosedError,
+    SyncStillRunningError,
+)
 
 router = APIRouter(prefix="/gmail", tags=["gmail"])
 Service = Annotated[GmailConnectionService, Depends(get_gmail_service)]
+Sync = Annotated[GmailSyncService, Depends(get_gmail_sync_service)]
 
 
 @router.post("/oauth/start", response_model=StartResponse)
@@ -45,8 +50,9 @@ def start_oauth(db: DbSession, service: Service, body: StartRequest | None = Non
 
 
 @router.get("/status", response_model=GmailStatus)
-def gmail_status(db: DbSession, service: Service) -> GmailStatus:
-    return GmailStatus.model_validate(service.status(db))
+def gmail_status(db: DbSession, service: Service, sync: Sync) -> GmailStatus:
+    """Connection state and, in ``sync``, what the synchronisation has done. Read-only, no call to Google."""
+    return GmailStatus.model_validate(service.status(db, sync.active_run_id))
 
 
 @router.post("/disconnect", response_model=DisconnectResponse)

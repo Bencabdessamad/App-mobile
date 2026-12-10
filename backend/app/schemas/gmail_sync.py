@@ -4,7 +4,6 @@ Explicit fields only, and never built by serialising the ORM row: no token, no e
 body, attachment) and no free text from Google can be added by accident. ``details`` goes through a closed
 allow-list; anything else stored there is dropped.
 """
-import re
 import uuid
 from datetime import datetime
 from typing import Any, Literal
@@ -14,9 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.models import GmailSyncRun
 from app.services.gmail_sync_service import RUN_ERROR_TEXT
 
-from .common import UTCDatetime
+from .common import UTCDatetime, safe_code
 
-_CODE = re.compile(r"^[a-z][a-z0-9_]{0,49}$")
 _KNOWN_TEXTS = frozenset(RUN_ERROR_TEXT.values())
 
 
@@ -101,7 +99,7 @@ def _summary_fields(run: GmailSyncRun, active_run_id: uuid.UUID | None) -> dict[
             deleted=run.messages_deleted, errors=run.errors_count,
         ),
         # only our own codes / our own fixed texts: nothing that came from Google can pass through
-        "error_code": run.error_code if run.error_code and _CODE.match(run.error_code) else None,
+        "error_code": safe_code(run.error_code),
         "error_detail": run.error_detail if run.error_detail in _KNOWN_TEXTS else None,
     }
 

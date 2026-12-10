@@ -130,7 +130,7 @@ def test_status_before_and_after_the_connection(api: TestClient, browser: TestCl
     assert after["last_oauth_result"]["ok"] is True and after["last_oauth_result"]["code"] == "connected"
     assert set(after) == {"enabled", "configured", "state", "google_email", "granted_scopes", "connected_at",
                           "token_updated_at", "last_error_code", "pending_flow", "last_oauth_result",
-                          "redirect_uri"}
+                          "redirect_uri", "sync"}  # J3c-1: `sync` is the only addition (additive, compatible)
 
 
 def test_status_when_gmail_is_disabled(client: TestClient) -> None:
