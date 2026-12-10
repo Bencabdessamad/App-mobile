@@ -46,7 +46,6 @@ from app.gmail.parser import MessageSkip, ParsedMessage, parse_message
 from app.models import Email, GmailAccount, GmailSyncRun
 from app.models.base import utcnow
 from app.models.enums import (
-    EmailStatus,
     GmailAccountStatus,
     GmailSyncMode,
     GmailSyncRunStatus,
@@ -566,22 +565,16 @@ class GmailSyncService:
 
     @staticmethod
     def _set_labels(email: Email, labels: list[str], now: datetime) -> bool:
-        """Gmail-owned fields only. ``processed`` / ``archived`` are the user's workflow states: never overwritten."""
-        changed = False
-        if list(email.label_ids or []) != labels:
-            email.label_ids = labels
-            changed = True
-        if email.status in (EmailStatus.UNREAD.value, EmailStatus.READ.value):
-            wanted = EmailStatus.UNREAD.value if "UNREAD" in labels else EmailStatus.READ.value
-            if email.status != wanted:
-                email.status = wanted
-                changed = True
-        if changed:
-            email.synced_at = now
-        return changed
+        """Gmail-owned fields only: the labels. ``status`` is the user's local state (unread / read / processed /
+        archived) and is NEVER written here after the row exists; Gmail's own read state stays in ``label_ids``."""
+        if list(email.label_ids or []) == labels:
+            return False
+        email.label_ids = labels
+        email.synced_at = now
+        return True
 
     def _write_parsed(self, ctx: _Ctx, parsed: list[ParsedMessage], extra: RunStats) -> RunStats:
-        """Upsert a batch (one guarded transaction). Existing rows: labels / unread-read only, nothing else."""
+        """Upsert a batch (one guarded transaction). Existing rows: the labels only, nothing else (never the local status)."""
         def work(db: Session) -> RunStats:
             now = self._clock()
             delta = RunStats(fetched=extra.fetched, skipped_policy=extra.skipped_policy, errors=extra.errors)

@@ -107,12 +107,14 @@ def test_archiving_keeps_the_message_and_does_not_set_the_local_archived_status(
     assert "INBOX" not in e.label_ids and e.gmail_deleted_at is None and e.status == "unread"
 
 
-def test_unread_label_drives_unread_read_only(synced: World, fake_gmail: FakeGmail):
+def test_the_unread_label_is_stored_in_the_labels_and_never_drives_the_local_status(synced: World, fake_gmail: FakeGmail):
     incremental(synced, fake_gmail, rec(5001, labels_removed={"m0": ["UNREAD"]}))
-    assert synced.emails()["m0"].status == "read"
+    e = synced.emails()["m0"]
+    assert "UNREAD" not in e.label_ids and e.status == "unread"  # Gmail's read state moved, the local one did not
     fake_gmail.history_current = "5200"
     incremental(synced, fake_gmail, rec(5101, labels_added={"m0": ["UNREAD"]}))
-    assert synced.emails()["m0"].status == "unread"
+    e = synced.emails()["m0"]
+    assert "UNREAD" in e.label_ids and e.status == "unread"
 
 
 def test_the_users_local_processed_and_archived_statuses_are_never_overwritten(synced: World, fake_gmail: FakeGmail):

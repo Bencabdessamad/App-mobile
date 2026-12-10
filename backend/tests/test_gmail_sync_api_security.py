@@ -137,7 +137,12 @@ def test_the_routes_make_no_network_call_and_add_no_scope_or_capability():
         src = path.read_text()
         assert not re.search(r"\bimport (httpx|requests|aiohttp|urllib|socket|smtplib)|from (httpx|requests|aiohttp) ", src)
         assert not re.search(r"gmail\.(send|modify|compose|insert|labels)|googleapis|oauth2\.", src), path
-    assert not [r for r in app.openapi()["paths"] if re.search(r"/(send|drafts?|messages?|labels?|threads?)\b", r)]
+    paths = app.openapi()["paths"]
+    # J5a: the single, exact exception is the LOCAL read of a stored thread (GET only, no Gmail call, tested elsewhere).
+    local_thread_read = "/api/v1/gmail/emails/thread/{thread_id}"
+    assert set(paths[local_thread_read]) == {"get"}
+    assert not [r for r in paths if r != local_thread_read
+                and re.search(r"/(send|drafts?|messages?|labels?|threads?)\b", r)]
 
 
 def test_the_openapi_description_stays_private_outside_debug(world: World):

@@ -89,6 +89,9 @@ def test_the_gmail_routes_are_exactly_the_expected_ones():
         ("GET", "/api/v1/gmail/sync/runs/{run_id}"),
         # J4: local classification of the stored e-mails (no Gmail call)
         ("POST", "/api/v1/gmail/emails/classify"),
+        # J5a: reading and reviewing the stored e-mails (local only; PATCH edits the category and the local status)
+        ("GET", "/api/v1/gmail/emails"), ("GET", "/api/v1/gmail/emails/thread/{thread_id}"),
+        ("GET", "/api/v1/gmail/emails/{email_id}"), ("PATCH", "/api/v1/gmail/emails/{email_id}"),
     }
     assert not [k for k in schema if re.search(r"/(send|drafts?|messages?)\b", k)]
 
